@@ -75,19 +75,20 @@ export function SubtaskChecklist({
           ))}
         </ul>
       ) : (
-        <p className="subtask-empty">No subtasks yet.</p>
+        <p className="subtask-empty">No subtasks broken out yet.</p>
       )}
 
       <form className="subtask-add-form" onSubmit={handleSubmit}>
         <input
           className="form-input"
           type="text"
+          maxLength={300}
           placeholder="Add a subtask..."
           value={newSubtaskTitle}
           onChange={(event) => setNewSubtaskTitle(event.target.value)}
         />
         <button className="btn-secondary subtask-add-btn" type="submit">
-          <Plus size={14} />
+          <Plus size={14} aria-hidden="true" />
           Add
         </button>
       </form>

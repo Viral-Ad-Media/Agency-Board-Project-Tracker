@@ -9,29 +9,34 @@ type WelcomeModalProps = {
 
 export function WelcomeModal({ isOpen, onSkip, onStartTour }: WelcomeModalProps) {
   return (
-    <Modal isOpen={isOpen} onClose={onSkip}>
+    <Modal isOpen={isOpen} onClose={onSkip} ariaLabel="Welcome to Agency Board">
       <div className="modal confirm-modal welcome-modal">
         <div className="modal-header confirm-header">
           <div className="confirm-icon welcome-icon" aria-hidden="true">
-            <LayoutGrid size={24} />
+            <LayoutGrid size={22} />
           </div>
           <h2 className="modal-title confirm-title">Welcome to Agency Board</h2>
           <p className="confirm-message">
-            A kanban-style tracker for your team&apos;s work. Create task cards, drag them through
-            your workflow, and break each one down into subtasks.
+            Your workspace is ready. Run client deliverables on the kanban board, scope project
+            budgets, and track every SaaS tool your studio pays for.
           </p>
         </div>
         <ul className="welcome-points">
-          <li>Customize columns and team members from the header</li>
-          <li>Drag cards between columns to update their status</li>
-          <li>Click a card to see full details, stages, and subtasks</li>
+          <li>Press N anytime to create a task, or / to search the board</li>
+          <li>Click any triage metric in the top bar to isolate overdue or due-soon work</li>
+          <li>Invite teammates and customize workflow stages from the header</li>
         </ul>
         <div className="form-actions confirm-actions">
           <button className="btn-secondary" type="button" onClick={onSkip}>
-            Skip for now
+            Jump In
           </button>
-          <button className="btn-primary" type="button" onClick={onStartTour}>
-            Take the Tour
+          <button
+            className="btn-primary"
+            type="button"
+            data-autofocus
+            onClick={onStartTour}
+          >
+            Take 30s Tour
           </button>
         </div>
       </div>

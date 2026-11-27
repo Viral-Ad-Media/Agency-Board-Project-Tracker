@@ -17,22 +17,27 @@ export function ImportConfirmModal({
   onConfirm,
 }: ImportConfirmModalProps) {
   return (
-    <Modal isOpen={Boolean(fileName)} onClose={onCancel}>
+    <Modal isOpen={Boolean(fileName)} onClose={onCancel} ariaLabel="Import Backup">
       {fileName ? (
         <div className="modal confirm-modal">
           <div className="modal-header confirm-header">
             <div className="confirm-icon import-icon" aria-hidden="true">
-              <Upload size={24} />
+              <Upload size={22} />
             </div>
-            <h2 className="modal-title confirm-title">Import Backup?</h2>
+            <h2 className="modal-title confirm-title">Replace Board From Backup?</h2>
             <p className="confirm-message">
-              This will replace the current board ({currentCount}{" "}
-              {currentCount === 1 ? "task" : "tasks"}) with {importCount}{" "}
-              {importCount === 1 ? "task" : "tasks"} from &quot;{fileName}&quot;.
+              Importing <strong>{fileName}</strong> will replace {currentCount}{" "}
+              {currentCount === 1 ? "existing task" : "existing tasks"} with {importCount}{" "}
+              {importCount === 1 ? "task" : "tasks"}.
             </p>
           </div>
           <div className="form-actions confirm-actions">
-            <button className="btn-secondary" type="button" onClick={onCancel}>
+            <button
+              className="btn-secondary"
+              type="button"
+              data-autofocus
+              onClick={onCancel}
+            >
               Cancel
             </button>
             <button className="btn-primary" type="button" onClick={onConfirm}>

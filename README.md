@@ -108,25 +108,34 @@ npm run lint    # ESLint
 ```text
 .
 ├── app/
-│   ├── auth/callback/route.ts   # OAuth/email-confirmation code exchange
-│   ├── invite/[token]/          # Public invite-accept page + its client panel
+│   ├── auth/callback/route.ts   # OAuth/email-confirmation code exchange + auto-bootstrap
+│   ├── features/page.tsx        # Public product features overview
+│   ├── invite/[token]/          # Public invite-accept page + email-verified client panel
 │   ├── login/page.tsx
+│   ├── pricing/page.tsx         # Public early-access pricing & FAQ page
 │   ├── signup/page.tsx
-│   ├── globals.css              # Design tokens and global UI styles
-│   ├── layout.tsx               # Root layout, metadata, and font setup
-│   └── page.tsx                 # Server Component: resolves the workspace, fetches board data
+│   ├── error.tsx                # Client route error boundary
+│   ├── icon.tsx                 # Dynamic app icon
+│   ├── not-found.tsx            # Custom 404 page
+│   ├── robots.ts                # Crawler rules
+│   ├── globals.css              # Studio design tokens and global UI styles
+│   ├── layout.tsx               # Root layout, metadata, viewport, and font setup
+│   └── page.tsx                 # Server Component: resolves workspace or marketing home
 ├── components/
-│   ├── Board.tsx                 # Client orchestrator: all board/project/subscription state & handlers
+│   ├── Board.tsx                # Client orchestrator: board/project/subscription state & shortcuts
 │   ├── AppHeader, SummaryBar, FilterBar, TaskBoard, BoardColumn, TaskCard, PipelineTrack
-│   ├── TaskFormModal, TaskDetailModal, SubtaskChecklist, ColumnSettingsModal, TeamSettingsModal
+│   ├── TaskFormModal, TaskDetailModal, SubtaskChecklist, AttachmentList
+│   ├── ColumnSettingsModal, TeamSettingsModal, WorkspaceSettingsModal, WorkspaceBootstrapCard
 │   ├── ProjectsView, ProjectFormModal, ProjectDetailModal, ProjectChecklist
-│   ├── SubscriptionsView, ResourceFormModal
-│   ├── ConfirmDeleteModal, ConfirmActionModal, ImportConfirmModal, Modal, DetailItem, Tooltip
-│   ├── WelcomeModal, ProductTour, EmptyBoardState, UndoToast
+│   ├── SubscriptionsView, ResourceFormModal, ActivityLogView
+│   ├── ConfirmActionModal, ImportConfirmModal, Modal, DetailItem, Tooltip, ToastRegion
+│   ├── WelcomeModal, ProductTour, EmptyBoardState
+│   └── marketing/               # MarketingShell, MarketingHome, marketingContent
 ├── lib/
-│   ├── tasks.ts        # Storage-agnostic domain types, constants, and pure utility functions
-│   ├── workspace.ts     # The data-access layer: every Supabase query/mutation lives here
-│   ├── onboarding.ts     # Tour step content and the onboarding-seen storage key
+│   ├── security.ts              # Redirect, external URL, storage filename, and CSV sanitizers
+│   ├── tasks.ts                 # Storage-agnostic domain types, UUID/ID helpers, and pure utilities
+│   ├── workspace.ts             # Supabase data-access layer
+│   ├── onboarding.ts            # Tour step content and onboarding storage helpers
 │   └── supabase/
 │       ├── client.ts      # Browser Supabase client
 │       └── server.ts      # Server Component / Route Handler Supabase client

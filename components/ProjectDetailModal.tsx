@@ -1,14 +1,15 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { Copy, LayoutGrid, Plus, Trash2, X } from "lucide-react";
+import { Copy, LayoutGrid, Pencil, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { DetailItem } from "./DetailItem";
 import { Modal } from "./Modal";
 import { ProjectChecklist } from "./ProjectChecklist";
+import type { ToastTone } from "./ToastRegion";
 import { Tooltip } from "./Tooltip";
 import {
   computeProjectCost,
   formatDate,
-  generateId,
+  generateUuid,
   projectStatusLabel,
   type Project,
 } from "../lib/tasks";
@@ -24,8 +25,10 @@ type ProjectDetailModalProps = {
   onClose: () => void;
   onEdit: (project: Project) => void;
   onDelete: (projectId: string) => void;
-  onDuplicated: (project: Project) => void;
+  onDuplicated: (project: Project, clonedCost: number) => void;
+  onResourceTotalChange: (projectId: string, total: number) => void;
   onViewBoard: (projectId: string) => void;
+  onNotify?: (message: string, tone?: ToastTone) => void;
 };
 
 export function ProjectDetailModal({
@@ -38,7 +41,9 @@ export function ProjectDetailModal({
   onEdit,
   onDelete,
   onDuplicated,
+  onResourceTotalChange,
   onViewBoard,
+  onNotify,
 }: ProjectDetailModalProps) {
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
   const [resourceName, setResourceName] = useState("");
@@ -46,8 +51,10 @@ export function ProjectDetailModal({
   const [resourceNotes, setResourceNotes] = useState("");
   const [isDuplicating, setIsDuplicating] = useState(false);
 
+  const projectId = project?.id ?? "";
+
   useEffect(() => {
-    if (!project) {
+    if (!projectId) {
       setDetail(null);
       return;
     }
@@ -56,32 +63,35 @@ export function ProjectDetailModal({
     setDetail(null);
 
     workspaceApi
-      .getProjectDetail(supabase, project.id)
+      .getProjectDetail(supabase, projectId, workspaceId)
       .then((data) => {
-        if (!cancelled) setDetail(data);
+        if (!cancelled) {
+          setDetail(data);
+          onResourceTotalChange(projectId, computeProjectCost(data.resources));
+        }
       })
       .catch((error) => {
         console.error(error);
-        window.alert("Couldn't load project details. Please try again.");
+        onNotify?.("Couldn't load project details. Please try again.", "error");
       });
 
     return () => {
       cancelled = true;
     };
-  }, [project, supabase]);
+  }, [projectId, supabase, workspaceId, onResourceTotalChange, onNotify]);
 
   if (!project) {
-    return <Modal isOpen={false} onClose={onClose}>{null}</Modal>;
+    return null;
   }
 
   function reportError(error: unknown, message: string) {
     console.error(error);
-    window.alert(message);
+    onNotify?.(message, "error");
   }
 
   function addFeature(title: string) {
     if (!project) return;
-    const id = generateId("feature");
+    const id = generateUuid();
     const position = detail?.features.length ?? 0;
 
     setDetail((current) =>
@@ -108,7 +118,7 @@ export function ProjectDetailModal({
     });
 
     workspaceApi
-      .toggleProjectFeature(supabase, featureId, nextDone)
+      .toggleProjectFeature(supabase, featureId, nextDone, workspaceId)
       .catch((error) => reportError(error, "Couldn't save that change. Please try again."));
   }
 
@@ -118,13 +128,13 @@ export function ProjectDetailModal({
     );
 
     workspaceApi
-      .deleteProjectFeature(supabase, featureId)
+      .deleteProjectFeature(supabase, featureId, workspaceId)
       .catch((error) => reportError(error, "Couldn't delete that feature. Please try again."));
   }
 
   function addRequirement(title: string) {
     if (!project) return;
-    const id = generateId("requirement");
+    const id = generateUuid();
     const position = detail?.requirements.length ?? 0;
 
     setDetail((current) =>
@@ -153,7 +163,7 @@ export function ProjectDetailModal({
     });
 
     workspaceApi
-      .toggleProjectRequirement(supabase, requirementId, nextDone)
+      .toggleProjectRequirement(supabase, requirementId, nextDone, workspaceId)
       .catch((error) => reportError(error, "Couldn't save that change. Please try again."));
   }
 
@@ -165,7 +175,7 @@ export function ProjectDetailModal({
     );
 
     workspaceApi
-      .deleteProjectRequirement(supabase, requirementId)
+      .deleteProjectRequirement(supabase, requirementId, workspaceId)
       .catch((error) => reportError(error, "Couldn't delete that requirement. Please try again."));
   }
 
@@ -174,18 +184,16 @@ export function ProjectDetailModal({
     if (!project) return;
 
     const name = resourceName.trim();
-    const cost = Number.parseFloat(resourceCost) || 0;
+    const cost = Math.max(0, Number.parseFloat(resourceCost) || 0);
     const notes = resourceNotes.trim();
     if (!name) return;
 
-    const id = generateId("resource");
+    const id = generateUuid();
     const position = detail?.resources.length ?? 0;
+    const nextResources = [...(detail?.resources ?? []), { id, name, cost, notes }];
 
-    setDetail((current) =>
-      current
-        ? { ...current, resources: [...current.resources, { id, name, cost, notes }] }
-        : current,
-    );
+    setDetail((current) => (current ? { ...current, resources: nextResources } : current));
+    onResourceTotalChange(project.id, computeProjectCost(nextResources));
     setResourceName("");
     setResourceCost("");
     setResourceNotes("");
@@ -196,29 +204,28 @@ export function ProjectDetailModal({
   }
 
   function updateResource(resourceId: string, fields: { name: string; cost: number; notes: string }) {
-    setDetail((current) =>
-      current
-        ? {
-            ...current,
-            resources: current.resources.map((resource) =>
-              resource.id === resourceId ? { ...resource, ...fields } : resource,
-            ),
-          }
-        : current,
+    if (!project) return;
+    const normalized = { ...fields, cost: Math.max(0, fields.cost) };
+    const nextResources = (detail?.resources ?? []).map((resource) =>
+      resource.id === resourceId ? { ...resource, ...normalized } : resource,
     );
 
+    setDetail((current) => (current ? { ...current, resources: nextResources } : current));
+    onResourceTotalChange(project.id, computeProjectCost(nextResources));
+
     workspaceApi
-      .updateProjectResource(supabase, resourceId, fields)
+      .updateProjectResource(supabase, resourceId, normalized, workspaceId)
       .catch((error) => reportError(error, "Couldn't save that change. Please try again."));
   }
 
   function deleteResource(resourceId: string) {
-    setDetail((current) =>
-      current ? { ...current, resources: current.resources.filter((r) => r.id !== resourceId) } : current,
-    );
+    if (!project) return;
+    const nextResources = (detail?.resources ?? []).filter((r) => r.id !== resourceId);
+    setDetail((current) => (current ? { ...current, resources: nextResources } : current));
+    onResourceTotalChange(project.id, computeProjectCost(nextResources));
 
     workspaceApi
-      .deleteProjectResource(supabase, resourceId)
+      .deleteProjectResource(supabase, resourceId, workspaceId)
       .catch((error) => reportError(error, "Couldn't delete that resource. Please try again."));
   }
 
@@ -228,7 +235,7 @@ export function ProjectDetailModal({
 
     const newProject: Project = {
       ...project,
-      id: generateId("project"),
+      id: generateUuid(),
       name: `${project.name} (Copy)`,
       createdAt: Date.now(),
     };
@@ -242,7 +249,7 @@ export function ProjectDetailModal({
           supabase,
           workspaceId,
           newProject.id,
-          generateId("feature"),
+          generateUuid(),
           features[i].title,
           i,
         );
@@ -254,7 +261,7 @@ export function ProjectDetailModal({
           supabase,
           workspaceId,
           newProject.id,
-          generateId("requirement"),
+          generateUuid(),
           requirements[i].title,
           i,
         );
@@ -267,7 +274,7 @@ export function ProjectDetailModal({
           supabase,
           workspaceId,
           newProject.id,
-          generateId("resource"),
+          generateUuid(),
           resource.name,
           resource.cost,
           resource.notes,
@@ -275,7 +282,7 @@ export function ProjectDetailModal({
         );
       }
 
-      onDuplicated(newProject);
+      onDuplicated(newProject, computeProjectCost(resources));
       onClose();
     } catch (error) {
       reportError(error, "Couldn't duplicate that project. Please try again.");
@@ -285,18 +292,22 @@ export function ProjectDetailModal({
   }
 
   const totalCost = detail ? computeProjectCost(detail.resources) : resourceTotal;
+  const doneFeatures = (detail?.features ?? []).filter((f) => f.done).length;
+  const doneRequirements = (detail?.requirements ?? []).filter((r) => r.done).length;
 
   return (
-    <Modal isOpen={Boolean(project)} onClose={onClose}>
-      <div className="modal">
+    <Modal isOpen={Boolean(project)} onClose={onClose} ariaLabel={project.name}>
+      <div className="modal modal-lg">
         <div className="modal-header">
-          <div>
+          <div className="modal-header-main">
+            {project.client ? (
+              <span className="detail-client-eyebrow">{project.client}</span>
+            ) : null}
             <h2 className="modal-title">{project.name}</h2>
             <div className="detail-pill-row">
               <span className={`project-status-badge status-${project.status}`}>
                 {projectStatusLabel(project.status)}
               </span>
-              {project.client ? <span className="detail-pill">{project.client}</span> : null}
             </div>
           </div>
           <Tooltip label="Close">
@@ -309,18 +320,30 @@ export function ProjectDetailModal({
         <div className="detail-meta-grid">
           <DetailItem label="Start Date" value={formatDate(project.startDate)} />
           <DetailItem label="Target Date" value={formatDate(project.targetDate)} />
-          <DetailItem label="Tasks" value={String(taskCount)} />
-          <DetailItem label="Resource Cost" value={`$${totalCost.toLocaleString()}`} />
+          <DetailItem label="Linked Tasks" value={String(taskCount)} />
+          <DetailItem label="Resource Spend" value={`$${totalCost.toLocaleString()}`} />
         </div>
 
-        <DetailItem label="Description" value={project.description || "No description provided."} />
+        <div className="detail-description-box">
+          <div className="detail-section-label">Scope &amp; Overview</div>
+          <p className="detail-description-text">
+            {project.description || "No project overview added yet."}
+          </p>
+        </div>
 
         <div className="detail-pipeline-section">
-          <div className="detail-pipeline-title">Features</div>
+          <div className="detail-section-header">
+            <span className="detail-pipeline-title">Features</span>
+            {(detail?.features.length ?? 0) > 0 ? (
+              <span className="detail-section-counter">
+                {doneFeatures}/{detail!.features.length} done
+              </span>
+            ) : null}
+          </div>
           <ProjectChecklist
             items={detail?.features ?? []}
-            emptyLabel="No features yet."
-            addPlaceholder="Add a feature..."
+            emptyLabel="No scoped features yet."
+            addPlaceholder="Add a feature deliverable..."
             onAdd={addFeature}
             onToggle={toggleFeature}
             onDelete={deleteFeature}
@@ -328,11 +351,18 @@ export function ProjectDetailModal({
         </div>
 
         <div className="detail-pipeline-section">
-          <div className="detail-pipeline-title">Requirements</div>
+          <div className="detail-section-header">
+            <span className="detail-pipeline-title">Requirements</span>
+            {(detail?.requirements.length ?? 0) > 0 ? (
+              <span className="detail-section-counter">
+                {doneRequirements}/{detail!.requirements.length} met
+              </span>
+            ) : null}
+          </div>
           <ProjectChecklist
             items={detail?.requirements ?? []}
-            emptyLabel="No requirements yet."
-            addPlaceholder="Add a requirement..."
+            emptyLabel="No requirements listed yet."
+            addPlaceholder="Add a technical or client requirement..."
             onAdd={addRequirement}
             onToggle={toggleRequirement}
             onDelete={deleteRequirement}
@@ -340,7 +370,10 @@ export function ProjectDetailModal({
         </div>
 
         <div className="detail-pipeline-section">
-          <div className="detail-pipeline-title">Resources &amp; Cost</div>
+          <div className="detail-section-header">
+            <span className="detail-pipeline-title">Costed Resources</span>
+            <span className="detail-section-counter">${totalCost.toLocaleString()}</span>
+          </div>
           <div className="resource-list">
             {(detail?.resources.length ?? 0) > 0 ? (
               <>
@@ -349,6 +382,7 @@ export function ProjectDetailModal({
                     <input
                       className="form-input resource-name-input"
                       type="text"
+                      maxLength={160}
                       defaultValue={resource.name}
                       onBlur={(event) =>
                         updateResource(resource.id, {
@@ -401,12 +435,12 @@ export function ProjectDetailModal({
                   </div>
                 ))}
                 <div className="resource-total-row">
-                  <span>Total</span>
+                  <span>Total Scoped Cost</span>
                   <span>${totalCost.toLocaleString()}</span>
                 </div>
               </>
             ) : (
-              <p className="subtask-empty">No resources logged yet.</p>
+              <p className="subtask-empty">No contractor or one-off resource costs logged yet.</p>
             )}
           </div>
 
@@ -414,7 +448,8 @@ export function ProjectDetailModal({
             <input
               className="form-input resource-name-input"
               type="text"
-              placeholder="Resource name..."
+              maxLength={160}
+              placeholder="Resource / contractor..."
               value={resourceName}
               onChange={(event) => setResourceName(event.target.value)}
             />
@@ -423,7 +458,7 @@ export function ProjectDetailModal({
               type="number"
               step="0.01"
               min="0"
-              placeholder="Cost"
+              placeholder="Cost ($)"
               value={resourceCost}
               onChange={(event) => setResourceCost(event.target.value)}
             />
@@ -435,7 +470,7 @@ export function ProjectDetailModal({
               onChange={(event) => setResourceNotes(event.target.value)}
             />
             <button className="btn-secondary subtask-add-btn" type="submit">
-              <Plus size={14} />
+              <Plus size={14} aria-hidden="true" />
               Add
             </button>
           </form>
@@ -443,25 +478,27 @@ export function ProjectDetailModal({
 
         <div className="detail-actions">
           <button className="btn-danger" type="button" onClick={() => onDelete(project.id)}>
+            <Trash2 size={13.5} aria-hidden="true" />
             Delete
           </button>
-          <Tooltip label="Duplicate this project's features, requirements & resources (not its tasks)">
+          <Tooltip label="Clone checklists & costed resources (tasks stay untouched)">
             <button
               className="btn-secondary"
               type="button"
               onClick={duplicateProject}
               disabled={isDuplicating}
             >
-              <Copy size={13} />
-              {isDuplicating ? "Duplicating..." : "Duplicate"}
+              <Copy size={13.5} aria-hidden="true" />
+              {isDuplicating ? "Cloning..." : "Duplicate"}
             </button>
           </Tooltip>
           <div className="detail-actions-spacer" />
           <button className="btn-secondary" type="button" onClick={() => onViewBoard(project.id)}>
-            <LayoutGrid size={13} aria-hidden="true" />
-            View Board
+            <LayoutGrid size={13.5} aria-hidden="true" />
+            Filter Board
           </button>
           <button className="btn-primary" type="button" onClick={() => onEdit(project)}>
+            <Pencil size={13.5} aria-hidden="true" />
             Edit Project
           </button>
         </div>

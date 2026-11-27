@@ -1,31 +1,35 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type {
-  ActivityEntityType,
-  ActivityEntry,
-  BillingCycle,
-  BoardColumnDef,
-  Priority,
-  Project,
-  ProjectFeature,
-  ProjectRequirement,
-  ProjectResource,
-  ProjectStatus,
-  ResourceCategory,
-  ResourceStatus,
-  Subtask,
-  Task,
-  TaskAttachment,
-  TeamMember,
-  WorkspaceResource,
+import {
+  sanitizeDisplayFileName,
+  sanitizeExternalUrl,
+  sanitizeStorageSegment,
+} from "./security";
+import {
+  MAX_ATTACHMENT_SIZE_BYTES,
+  type ActivityEntityType,
+  type ActivityEntry,
+  type BillingCycle,
+  type BoardColumnDef,
+  type Priority,
+  type Project,
+  type ProjectFeature,
+  type ProjectRequirement,
+  type ProjectResource,
+  type ProjectStatus,
+  type ResourceCategory,
+  type ResourceStatus,
+  type Subtask,
+  type Task,
+  type TaskAttachment,
+  type TeamMember,
+  type WorkspaceResource,
 } from "./tasks";
 
 const ACTIVITY_LOG_LIMIT = 100;
-export const ATTACHMENTS_BUCKET = "task-attachments";
+const ATTACHMENTS_BUCKET = "task-attachments";
 
 // ---------------------------------------------------------------------------
-// Row shapes (hand-written to match supabase/migrations/0001_init.sql).
-// Regenerate via the Supabase MCP `generate_typescript_types` tool once a
-// real project exists, and swap these for the generated `Database` type.
+// Row shapes matching supabase/migrations/0001_init.sql
 // ---------------------------------------------------------------------------
 
 type DbBoardColumn = {
@@ -146,6 +150,7 @@ export type CurrentWorkspace = {
   id: string;
   name: string;
   userId: string;
+  userEmail: string;
 };
 
 export type BoardData = {
@@ -165,8 +170,7 @@ export type ProjectDetail = {
 };
 
 // ---------------------------------------------------------------------------
-// Mappers: DB row -> app-level type (kept identical to the shapes the
-// existing, storage-agnostic presentational components already expect).
+// Mappers: DB row -> app-level type
 // ---------------------------------------------------------------------------
 
 function mapColumn(row: DbBoardColumn): BoardColumnDef {
@@ -197,7 +201,7 @@ function mapAttachment(row: DbTaskAttachment): TaskAttachment {
     id: row.id,
     storagePath: row.storage_path,
     fileName: row.file_name,
-    fileSize: row.file_size,
+    fileSize: Number(row.file_size),
     contentType: row.content_type,
     uploadedBy: row.uploaded_by ?? "",
     createdAt: new Date(row.created_at).getTime(),
@@ -243,7 +247,7 @@ function mapChecklistItem(row: DbProjectChecklistItem): ProjectFeature | Project
 }
 
 function mapResource(row: DbProjectResource): ProjectResource {
-  return { id: row.id, name: row.name, cost: row.cost, notes: row.notes };
+  return { id: row.id, name: row.name, cost: Number(row.cost), notes: row.notes };
 }
 
 function mapWorkspaceResource(row: DbWorkspaceResource): WorkspaceResource {
@@ -251,7 +255,7 @@ function mapWorkspaceResource(row: DbWorkspaceResource): WorkspaceResource {
     id: row.id,
     name: row.name,
     category: row.category,
-    cost: row.cost,
+    cost: Number(row.cost),
     billingCycle: row.billing_cycle,
     status: row.status,
     renewalDate: row.renewal_date ?? "",
@@ -290,10 +294,6 @@ export async function getCurrentWorkspace(
   } = await supabase.auth.getUser();
   if (!user) return null;
 
-  // `.limit(1)` guards against a user somehow ending up with more than one
-  // active membership (multi-workspace membership isn't supported yet, see
-  // the accept_invite guard in the migration) — without it, more than one
-  // row here would make `.maybeSingle()` throw and crash the whole page.
   const { data: memberships, error } = await supabase
     .from("workspace_members")
     .select("workspace_id, joined_at, workspaces(name)")
@@ -309,7 +309,12 @@ export async function getCurrentWorkspace(
 
   const workspace = membership.workspaces as unknown as { name: string } | null;
 
-  return { id: membership.workspace_id as string, name: workspace?.name ?? "", userId: user.id };
+  return {
+    id: membership.workspace_id as string,
+    name: workspace?.name ?? "",
+    userId: user.id,
+    userEmail: user.email ?? "",
+  };
 }
 
 export async function bootstrapWorkspace(supabase: SupabaseClient, workspaceName: string) {
@@ -372,7 +377,7 @@ export async function getBoardData(
 
   const resourceTotals: Record<string, number> = {};
   orThrow<{ project_id: string; cost: number }[]>(resourcesRes).forEach((row) => {
-    resourceTotals[row.project_id] = (resourceTotals[row.project_id] ?? 0) + row.cost;
+    resourceTotals[row.project_id] = (resourceTotals[row.project_id] ?? 0) + Number(row.cost);
   });
 
   return {
@@ -391,23 +396,34 @@ export async function getBoardData(
 export async function getProjectDetail(
   supabase: SupabaseClient,
   projectId: string,
+  workspaceId?: string,
 ): Promise<ProjectDetail> {
+  const featuresQuery = supabase
+    .from("project_features")
+    .select("*")
+    .eq("project_id", projectId)
+    .order("position");
+  const requirementsQuery = supabase
+    .from("project_requirements")
+    .select("*")
+    .eq("project_id", projectId)
+    .order("position");
+  const resourcesQuery = supabase
+    .from("project_resources")
+    .select("*")
+    .eq("project_id", projectId)
+    .order("position");
+
+  if (workspaceId) {
+    featuresQuery.eq("workspace_id", workspaceId);
+    requirementsQuery.eq("workspace_id", workspaceId);
+    resourcesQuery.eq("workspace_id", workspaceId);
+  }
+
   const [featuresRes, requirementsRes, resourcesRes] = await Promise.all([
-    supabase
-      .from("project_features")
-      .select("*")
-      .eq("project_id", projectId)
-      .order("position"),
-    supabase
-      .from("project_requirements")
-      .select("*")
-      .eq("project_id", projectId)
-      .order("position"),
-    supabase
-      .from("project_resources")
-      .select("*")
-      .eq("project_id", projectId)
-      .order("position"),
+    featuresQuery,
+    requirementsQuery,
+    resourcesQuery,
   ]);
 
   return {
@@ -440,7 +456,7 @@ export async function createTask(
   const { error } = await supabase.from("tasks").insert({
     id: task.id,
     workspace_id: workspaceId,
-    project_id: task.projectId ?? null,
+    project_id: task.projectId || null,
     name: task.name,
     client: task.client,
     desc: task.desc,
@@ -488,13 +504,15 @@ export async function updateTask(
       project_id: fields.projectId || null,
       updated_at: new Date().toISOString(),
     })
-    .eq("id", taskId);
+    .eq("id", taskId)
+    .eq("workspace_id", workspaceId);
   if (error) throw new Error(error.message);
 
   const { error: deleteError } = await supabase
     .from("task_assignees")
     .delete()
-    .eq("task_id", taskId);
+    .eq("task_id", taskId)
+    .eq("workspace_id", workspaceId);
   if (deleteError) throw new Error(deleteError.message);
 
   if (fields.assignees.length > 0) {
@@ -509,8 +527,14 @@ export async function updateTask(
   }
 }
 
-export async function deleteTask(supabase: SupabaseClient, taskId: string) {
-  const { error } = await supabase.from("tasks").delete().eq("id", taskId);
+export async function deleteTask(
+  supabase: SupabaseClient,
+  taskId: string,
+  workspaceId?: string,
+) {
+  let query = supabase.from("tasks").delete().eq("id", taskId);
+  if (workspaceId) query = query.eq("workspace_id", workspaceId);
+  const { error } = await query;
   if (error) throw new Error(error.message);
 }
 
@@ -519,11 +543,14 @@ export async function moveTaskToColumn(
   taskId: string,
   columnId: string,
   stages: Record<string, boolean>,
+  workspaceId?: string,
 ) {
-  const { error } = await supabase
+  let query = supabase
     .from("tasks")
     .update({ column_id: columnId, stages, updated_at: new Date().toISOString() })
     .eq("id", taskId);
+  if (workspaceId) query = query.eq("workspace_id", workspaceId);
+  const { error } = await query;
   if (error) throw new Error(error.message);
 }
 
@@ -531,11 +558,14 @@ export async function persistTaskStages(
   supabase: SupabaseClient,
   taskId: string,
   stages: Record<string, boolean>,
+  workspaceId?: string,
 ) {
-  const { error } = await supabase
+  let query = supabase
     .from("tasks")
     .update({ stages, updated_at: new Date().toISOString() })
     .eq("id", taskId);
+  if (workspaceId) query = query.eq("workspace_id", workspaceId);
+  const { error } = await query;
   if (error) throw new Error(error.message);
 }
 
@@ -563,8 +593,15 @@ export async function addSubtask(
   if (error) throw new Error(error.message);
 }
 
-export async function toggleSubtask(supabase: SupabaseClient, subtaskId: string, done: boolean) {
-  const { error } = await supabase.from("subtasks").update({ done }).eq("id", subtaskId);
+export async function toggleSubtask(
+  supabase: SupabaseClient,
+  subtaskId: string,
+  done: boolean,
+  workspaceId?: string,
+) {
+  let query = supabase.from("subtasks").update({ done }).eq("id", subtaskId);
+  if (workspaceId) query = query.eq("workspace_id", workspaceId);
+  const { error } = await query;
   if (error) throw new Error(error.message);
 }
 
@@ -572,16 +609,25 @@ export async function assignSubtask(
   supabase: SupabaseClient,
   subtaskId: string,
   assignee: "" | TeamMember,
+  workspaceId?: string,
 ) {
-  const { error } = await supabase
+  let query = supabase
     .from("subtasks")
     .update({ assignee_id: assignee || null })
     .eq("id", subtaskId);
+  if (workspaceId) query = query.eq("workspace_id", workspaceId);
+  const { error } = await query;
   if (error) throw new Error(error.message);
 }
 
-export async function deleteSubtask(supabase: SupabaseClient, subtaskId: string) {
-  const { error } = await supabase.from("subtasks").delete().eq("id", subtaskId);
+export async function deleteSubtask(
+  supabase: SupabaseClient,
+  subtaskId: string,
+  workspaceId?: string,
+) {
+  let query = supabase.from("subtasks").delete().eq("id", subtaskId);
+  if (workspaceId) query = query.eq("workspace_id", workspaceId);
+  const { error } = await query;
   if (error) throw new Error(error.message);
 }
 
@@ -589,8 +635,17 @@ export async function deleteSubtask(supabase: SupabaseClient, subtaskId: string)
 // Columns
 // ---------------------------------------------------------------------------
 
-export async function renameColumn(supabase: SupabaseClient, columnId: string, name: string) {
-  const { error } = await supabase.from("board_columns").update({ name }).eq("id", columnId);
+export async function renameColumn(
+  supabase: SupabaseClient,
+  columnId: string,
+  name: string,
+  workspaceId?: string,
+) {
+  const trimmed = name.trim();
+  if (!trimmed) return;
+  let query = supabase.from("board_columns").update({ name: trimmed }).eq("id", columnId);
+  if (workspaceId) query = query.eq("workspace_id", workspaceId);
+  const { error } = await query;
   if (error) throw new Error(error.message);
 }
 
@@ -598,19 +653,28 @@ export async function toggleColumnComplete(
   supabase: SupabaseClient,
   columnId: string,
   countsAsComplete: boolean,
+  workspaceId?: string,
 ) {
-  const { error } = await supabase
+  let query = supabase
     .from("board_columns")
     .update({ counts_as_complete: countsAsComplete })
     .eq("id", columnId);
+  if (workspaceId) query = query.eq("workspace_id", workspaceId);
+  const { error } = await query;
   if (error) throw new Error(error.message);
 }
 
-export async function reorderColumns(supabase: SupabaseClient, columns: BoardColumnDef[]) {
+export async function reorderColumns(
+  supabase: SupabaseClient,
+  columns: BoardColumnDef[],
+  workspaceId?: string,
+) {
   const results = await Promise.all(
-    columns.map((column, index) =>
-      supabase.from("board_columns").update({ position: index }).eq("id", column.id),
-    ),
+    columns.map((column, index) => {
+      let query = supabase.from("board_columns").update({ position: index }).eq("id", column.id);
+      if (workspaceId) query = query.eq("workspace_id", workspaceId);
+      return query;
+    }),
   );
   results.forEach(({ error }) => {
     if (error) throw new Error(error.message);
@@ -627,27 +691,32 @@ export async function addColumn(
   const { error } = await supabase.from("board_columns").insert({
     id: columnId,
     workspace_id: workspaceId,
-    name,
+    name: name.trim(),
     counts_as_complete: false,
     position,
   });
   if (error) throw new Error(error.message);
 }
 
-export async function deleteColumn(supabase: SupabaseClient, columnId: string) {
-  const { error } = await supabase.from("board_columns").delete().eq("id", columnId);
+export async function deleteColumn(
+  supabase: SupabaseClient,
+  columnId: string,
+  workspaceId?: string,
+) {
+  let query = supabase.from("board_columns").delete().eq("id", columnId);
+  if (workspaceId) query = query.eq("workspace_id", workspaceId);
+  const { error } = await query;
   if (error) throw new Error(error.message);
 }
 
 // ---------------------------------------------------------------------------
-// Team / invites (owner-gated by RLS; RPCs used where the caller isn't a
-// member yet, e.g. reading invite metadata before accepting).
+// Team / invites
 // ---------------------------------------------------------------------------
 
 export async function createInvite(supabase: SupabaseClient, email: string, name: string) {
   const { data, error } = await supabase.rpc("create_invite", {
-    invitee_email: email,
-    invitee_name: name,
+    invitee_email: email.trim(),
+    invitee_name: name.trim(),
   });
   if (error) throw new Error(error.message);
   return data as string;
@@ -666,8 +735,14 @@ export async function getWorkspaceMembers(
   return (data as DbWorkspaceMember[]).map(mapMember);
 }
 
-export async function removeMember(supabase: SupabaseClient, memberId: string) {
-  const { error } = await supabase.from("workspace_members").delete().eq("id", memberId);
+export async function removeMember(
+  supabase: SupabaseClient,
+  memberId: string,
+  workspaceId?: string,
+) {
+  let query = supabase.from("workspace_members").delete().eq("id", memberId);
+  if (workspaceId) query = query.eq("workspace_id", workspaceId);
+  const { error } = await query;
   if (error) throw new Error(error.message);
 }
 
@@ -729,8 +804,9 @@ export async function updateProject(
     startDate: string;
     targetDate: string;
   },
+  workspaceId?: string,
 ) {
-  const { error } = await supabase
+  let query = supabase
     .from("projects")
     .update({
       name: fields.name,
@@ -742,11 +818,19 @@ export async function updateProject(
       updated_at: new Date().toISOString(),
     })
     .eq("id", projectId);
+  if (workspaceId) query = query.eq("workspace_id", workspaceId);
+  const { error } = await query;
   if (error) throw new Error(error.message);
 }
 
-export async function deleteProject(supabase: SupabaseClient, projectId: string) {
-  const { error } = await supabase.from("projects").delete().eq("id", projectId);
+export async function deleteProject(
+  supabase: SupabaseClient,
+  projectId: string,
+  workspaceId?: string,
+) {
+  let query = supabase.from("projects").delete().eq("id", projectId);
+  if (workspaceId) query = query.eq("workspace_id", workspaceId);
+  const { error } = await query;
   if (error) throw new Error(error.message);
 }
 
@@ -773,13 +857,22 @@ export async function toggleProjectFeature(
   supabase: SupabaseClient,
   featureId: string,
   done: boolean,
+  workspaceId?: string,
 ) {
-  const { error } = await supabase.from("project_features").update({ done }).eq("id", featureId);
+  let query = supabase.from("project_features").update({ done }).eq("id", featureId);
+  if (workspaceId) query = query.eq("workspace_id", workspaceId);
+  const { error } = await query;
   if (error) throw new Error(error.message);
 }
 
-export async function deleteProjectFeature(supabase: SupabaseClient, featureId: string) {
-  const { error } = await supabase.from("project_features").delete().eq("id", featureId);
+export async function deleteProjectFeature(
+  supabase: SupabaseClient,
+  featureId: string,
+  workspaceId?: string,
+) {
+  let query = supabase.from("project_features").delete().eq("id", featureId);
+  if (workspaceId) query = query.eq("workspace_id", workspaceId);
+  const { error } = await query;
   if (error) throw new Error(error.message);
 }
 
@@ -806,16 +899,25 @@ export async function toggleProjectRequirement(
   supabase: SupabaseClient,
   requirementId: string,
   done: boolean,
+  workspaceId?: string,
 ) {
-  const { error } = await supabase
+  let query = supabase
     .from("project_requirements")
     .update({ done })
     .eq("id", requirementId);
+  if (workspaceId) query = query.eq("workspace_id", workspaceId);
+  const { error } = await query;
   if (error) throw new Error(error.message);
 }
 
-export async function deleteProjectRequirement(supabase: SupabaseClient, requirementId: string) {
-  const { error } = await supabase.from("project_requirements").delete().eq("id", requirementId);
+export async function deleteProjectRequirement(
+  supabase: SupabaseClient,
+  requirementId: string,
+  workspaceId?: string,
+) {
+  let query = supabase.from("project_requirements").delete().eq("id", requirementId);
+  if (workspaceId) query = query.eq("workspace_id", workspaceId);
+  const { error } = await query;
   if (error) throw new Error(error.message);
 }
 
@@ -834,7 +936,7 @@ export async function addProjectResource(
     project_id: projectId,
     workspace_id: workspaceId,
     name,
-    cost,
+    cost: Math.max(0, cost),
     notes,
     position,
   });
@@ -845,16 +947,25 @@ export async function updateProjectResource(
   supabase: SupabaseClient,
   resourceId: string,
   fields: { name: string; cost: number; notes: string },
+  workspaceId?: string,
 ) {
-  const { error } = await supabase
+  let query = supabase
     .from("project_resources")
-    .update({ name: fields.name, cost: fields.cost, notes: fields.notes })
+    .update({ name: fields.name, cost: Math.max(0, fields.cost), notes: fields.notes })
     .eq("id", resourceId);
+  if (workspaceId) query = query.eq("workspace_id", workspaceId);
+  const { error } = await query;
   if (error) throw new Error(error.message);
 }
 
-export async function deleteProjectResource(supabase: SupabaseClient, resourceId: string) {
-  const { error } = await supabase.from("project_resources").delete().eq("id", resourceId);
+export async function deleteProjectResource(
+  supabase: SupabaseClient,
+  resourceId: string,
+  workspaceId?: string,
+) {
+  let query = supabase.from("project_resources").delete().eq("id", resourceId);
+  if (workspaceId) query = query.eq("workspace_id", workspaceId);
+  const { error } = await query;
   if (error) throw new Error(error.message);
 }
 
@@ -878,16 +989,21 @@ export async function createWorkspaceResource(
     ownerId: string;
   },
 ) {
+  const safeUrl = sanitizeExternalUrl(resource.url);
+  if (safeUrl === null) {
+    throw new Error("Please enter a valid http:// or https:// URL.");
+  }
+
   const { error } = await supabase.from("workspace_resources").insert({
     id: resource.id,
     workspace_id: workspaceId,
     name: resource.name,
     category: resource.category,
-    cost: resource.cost,
+    cost: Math.max(0, resource.cost),
     billing_cycle: resource.billingCycle,
     status: resource.status,
     renewal_date: resource.renewalDate || null,
-    url: resource.url,
+    url: safeUrl,
     notes: resource.notes,
     owner_id: resource.ownerId || null,
   });
@@ -908,27 +1024,41 @@ export async function updateWorkspaceResource(
     notes: string;
     ownerId: string;
   },
+  workspaceId?: string,
 ) {
-  const { error } = await supabase
+  const safeUrl = sanitizeExternalUrl(fields.url);
+  if (safeUrl === null) {
+    throw new Error("Please enter a valid http:// or https:// URL.");
+  }
+
+  let query = supabase
     .from("workspace_resources")
     .update({
       name: fields.name,
       category: fields.category,
-      cost: fields.cost,
+      cost: Math.max(0, fields.cost),
       billing_cycle: fields.billingCycle,
       status: fields.status,
       renewal_date: fields.renewalDate || null,
-      url: fields.url,
+      url: safeUrl,
       notes: fields.notes,
       owner_id: fields.ownerId || null,
       updated_at: new Date().toISOString(),
     })
     .eq("id", resourceId);
+  if (workspaceId) query = query.eq("workspace_id", workspaceId);
+  const { error } = await query;
   if (error) throw new Error(error.message);
 }
 
-export async function deleteWorkspaceResource(supabase: SupabaseClient, resourceId: string) {
-  const { error } = await supabase.from("workspace_resources").delete().eq("id", resourceId);
+export async function deleteWorkspaceResource(
+  supabase: SupabaseClient,
+  resourceId: string,
+  workspaceId?: string,
+) {
+  let query = supabase.from("workspace_resources").delete().eq("id", resourceId);
+  if (workspaceId) query = query.eq("workspace_id", workspaceId);
+  const { error } = await query;
   if (error) throw new Error(error.message);
 }
 
@@ -941,7 +1071,10 @@ export async function updateWorkspaceName(
   workspaceId: string,
   name: string,
 ) {
-  const { error } = await supabase.from("workspaces").update({ name }).eq("id", workspaceId);
+  const { error } = await supabase
+    .from("workspaces")
+    .update({ name: name.trim() })
+    .eq("id", workspaceId);
   if (error) throw new Error(error.message);
 }
 
@@ -960,9 +1093,9 @@ export async function logActivity(
   const { error } = await supabase.from("activity_log").insert({
     workspace_id: workspaceId,
     actor_id: actorId,
-    actor_name: actorName,
+    actor_name: actorName.slice(0, 120),
     entity_type: entityType,
-    summary,
+    summary: summary.slice(0, 500),
   });
   if (error) throw new Error(error.message);
 }
@@ -977,7 +1110,17 @@ export async function uploadTaskAttachment(
   taskId: string,
   file: File,
 ): Promise<TaskAttachment> {
-  const storagePath = `${workspaceId}/${taskId}/${Date.now()}-${file.name}`;
+  if (file.size <= 0) {
+    throw new Error("That file is empty.");
+  }
+  if (file.size > MAX_ATTACHMENT_SIZE_BYTES) {
+    throw new Error("File exceeds the 10 MB attachment limit.");
+  }
+
+  const safeSegment = sanitizeStorageSegment(file.name);
+  const safeDisplayName = sanitizeDisplayFileName(file.name);
+  const safeTaskSegment = sanitizeStorageSegment(taskId);
+  const storagePath = `${workspaceId}/${safeTaskSegment}/${Date.now()}-${safeSegment}`;
 
   const { error: uploadError } = await supabase.storage
     .from(ATTACHMENTS_BUCKET)
@@ -994,7 +1137,7 @@ export async function uploadTaskAttachment(
       task_id: taskId,
       workspace_id: workspaceId,
       storage_path: storagePath,
-      file_name: file.name,
+      file_name: safeDisplayName,
       file_size: file.size,
       content_type: file.type || "application/octet-stream",
       uploaded_by: user?.id ?? null,
@@ -1003,8 +1146,6 @@ export async function uploadTaskAttachment(
     .single();
 
   if (error) {
-    // Roll back the uploaded object so it doesn't become an orphan if the
-    // metadata row fails to insert (e.g. an RLS or validation error).
     await supabase.storage.from(ATTACHMENTS_BUCKET).remove([storagePath]);
     throw new Error(error.message);
   }
@@ -1016,14 +1157,28 @@ export async function deleteTaskAttachment(
   supabase: SupabaseClient,
   attachmentId: string,
   storagePath: string,
+  workspaceId?: string,
 ) {
   const { error: storageError } = await supabase.storage
     .from(ATTACHMENTS_BUCKET)
     .remove([storagePath]);
   if (storageError) throw new Error(storageError.message);
 
-  const { error } = await supabase.from("task_attachments").delete().eq("id", attachmentId);
+  let query = supabase.from("task_attachments").delete().eq("id", attachmentId);
+  if (workspaceId) query = query.eq("workspace_id", workspaceId);
+  const { error } = await query;
   if (error) throw new Error(error.message);
+}
+
+export async function removeAttachmentObjects(
+  supabase: SupabaseClient,
+  storagePaths: string[],
+) {
+  if (storagePaths.length === 0) return;
+  const { error } = await supabase.storage.from(ATTACHMENTS_BUCKET).remove(storagePaths);
+  if (error) {
+    console.warn("Attachment cleanup warning:", error.message);
+  }
 }
 
 export async function getAttachmentDownloadUrl(
@@ -1037,10 +1192,6 @@ export async function getAttachmentDownloadUrl(
   return data.signedUrl;
 }
 
-// Re-inserts a `task_attachments` metadata row for a file whose Storage object
-// still exists (deleting a task cascades the metadata row, but never touches
-// Storage) — used by Board.tsx's task-delete Undo so a restored task keeps its
-// attachments instead of leaving their files orphaned with no reference.
 export async function restoreTaskAttachment(
   supabase: SupabaseClient,
   workspaceId: string,

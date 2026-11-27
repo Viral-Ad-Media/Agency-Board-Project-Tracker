@@ -2,7 +2,7 @@ import type { DragEvent } from "react";
 import { BoardColumn } from "./BoardColumn";
 import type { BoardColumnDef, Column, Project, Task, TeamMemberDef } from "../lib/tasks";
 
-const COLUMN_ACCENT_PALETTE = ["#5a5aff", "#b05aff", "#ffaa00", "#ff6b2b", "#00cc88", "#00e5ff"];
+const COLUMN_ACCENT_PALETTE = ["#6366f1", "#8b5cf6", "#f59e0b", "#f97316", "#10b981", "#06b6d4"];
 
 type TaskBoardProps = {
   columns: BoardColumnDef[];
@@ -13,6 +13,7 @@ type TaskBoardProps = {
   draggingId: string | null;
   dragOverColumn: Column | null;
   onOpenTask: (taskId: string) => void;
+  onQuickAddTask: (columnId: Column) => void;
   onToggleStage: (taskId: string, columnId: string) => void;
   onCardDragStart: (event: DragEvent<HTMLDivElement>, taskId: string) => void;
   onCardDragEnd: () => void;
@@ -30,6 +31,7 @@ export function TaskBoard({
   draggingId,
   dragOverColumn,
   onOpenTask,
+  onQuickAddTask,
   onToggleStage,
   onCardDragStart,
   onCardDragEnd,
@@ -53,6 +55,7 @@ export function TaskBoard({
             draggingId={draggingId}
             isDragOver={dragOverColumn === column.id}
             onOpenTask={onOpenTask}
+            onQuickAddTask={onQuickAddTask}
             onToggleStage={onToggleStage}
             onCardDragStart={onCardDragStart}
             onCardDragEnd={onCardDragEnd}

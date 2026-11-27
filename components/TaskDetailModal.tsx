@@ -1,11 +1,14 @@
-import { Copy, X } from "lucide-react";
+import { Copy, Pencil, Trash2, X } from "lucide-react";
 import { AttachmentList } from "./AttachmentList";
 import { DetailItem } from "./DetailItem";
 import { Modal } from "./Modal";
+import type { ToastTone } from "./ToastRegion";
 import { PipelineTrack } from "./PipelineTrack";
 import { SubtaskChecklist } from "./SubtaskChecklist";
 import { Tooltip } from "./Tooltip";
 import {
+  countCompleteStages,
+  countCompleteSubtasks,
   findColumn,
   formatDate,
   getAvatarColor,
@@ -44,6 +47,7 @@ type TaskDetailModalProps = {
   onUploadAttachment: (taskId: string, file: File) => void;
   onDownloadAttachment: (attachment: TaskAttachment) => void;
   onDeleteAttachment: (taskId: string, attachmentId: string) => void;
+  onNotify?: (message: string, tone?: ToastTone) => void;
 };
 
 export function TaskDetailModal({
@@ -66,16 +70,19 @@ export function TaskDetailModal({
   onUploadAttachment,
   onDownloadAttachment,
   onDeleteAttachment,
+  onNotify,
 }: TaskDetailModalProps) {
   return (
-    <Modal isOpen={Boolean(task)} onClose={onClose}>
+    <Modal isOpen={Boolean(task)} onClose={onClose} ariaLabel={task?.name ?? "Task details"}>
       {task ? (
-        <div className="modal">
+        <div className="modal modal-lg">
           <div className="modal-header">
-            <div>
+            <div className="modal-header-main">
+              <span className="detail-client-eyebrow">{task.client}</span>
               <h2 className="modal-title">{task.name}</h2>
               <div className="detail-pill-row">
                 <span className={`priority-badge ${priorityClass(task.priority)}`}>
+                  <span className="priority-dot" aria-hidden="true" />
                   {task.priority}
                 </span>
                 <label className="col-badge-select-wrap">
@@ -87,7 +94,7 @@ export function TaskDetailModal({
                   >
                     {columns.map((column) => (
                       <option value={column.id} key={column.id}>
-                        {column.name}
+                        Stage: {column.name}
                       </option>
                     ))}
                   </select>
@@ -103,34 +110,40 @@ export function TaskDetailModal({
 
           <div className="detail-meta-grid">
             <div className="detail-section">
-              <div className="detail-section-label">Assigned To</div>
+              <div className="detail-section-label">Assigned Team</div>
               <div className="detail-assignee-chips">
-                {task.assignees.map((memberId) => {
-                  const memberName = getMemberName(teamMembers, memberId);
-                  return (
-                    <span className="detail-assignee-chip" key={memberId}>
-                      <span
-                        className="assignee-avatar"
-                        style={{ background: getAvatarColor(teamMembers, memberId) }}
-                      >
-                        {getInitials(memberName)}
+                {task.assignees.length > 0 ? (
+                  task.assignees.map((memberId) => {
+                    const memberName = getMemberName(teamMembers, memberId);
+                    return (
+                      <span className="detail-assignee-chip" key={memberId}>
+                        <span
+                          className="assignee-avatar"
+                          style={{ background: getAvatarColor(teamMembers, memberId) }}
+                        >
+                          {getInitials(memberName)}
+                        </span>
+                        {memberName}
                       </span>
-                      {memberName}
-                    </span>
-                  );
-                })}
+                    );
+                  })
+                ) : (
+                  <span className="subtask-empty">Unassigned</span>
+                )}
               </div>
             </div>
-            <DetailItem label="Client" value={task.client} />
+
+            <DetailItem label="Deadline" value={formatDate(task.deadline)} />
+
             {projects.length > 0 ? (
               <div className="detail-section">
                 <div className="detail-section-label">Project</div>
                 <select
-                  className="form-select detail-project-select"
+                  className="form-select"
                   value={task.projectId}
                   onChange={(event) => onChangeProject(task.id, event.target.value)}
                 >
-                  <option value="">No Project</option>
+                  <option value="">Standalone (No Project)</option>
                   {projects.map((project) => (
                     <option value={project.id} key={project.id}>
                       {project.name}
@@ -139,9 +152,9 @@ export function TaskDetailModal({
                 </select>
               </div>
             ) : null}
-            <DetailItem label="Deadline" value={formatDate(task.deadline)} />
+
             <div className="detail-section">
-              <div className="detail-section-label">Status</div>
+              <div className="detail-section-label">Schedule Health</div>
               <div className="detail-section-value">
                 {isOverdue(task, columns) ? (
                   <span className="status-text danger">Overdue</span>
@@ -152,21 +165,38 @@ export function TaskDetailModal({
                 ) : isDueSoon(task, columns) ? (
                   <span className="status-text warning">Due Soon</span>
                 ) : (
-                  "On Track"
+                  <span className="status-text">On Track</span>
                 )}
               </div>
             </div>
           </div>
 
-          <DetailItem label="Description" value={task.desc || "No description provided."} />
+          <div className="detail-description-box">
+            <div className="detail-section-label">Brief &amp; Notes</div>
+            <p className="detail-description-text">
+              {task.desc || "No brief or notes added yet."}
+            </p>
+          </div>
 
           <div className="detail-pipeline-section">
-            <div className="detail-pipeline-title">Task Stages</div>
+            <div className="detail-section-header">
+              <span className="detail-pipeline-title">Workflow Stages</span>
+              <span className="detail-section-counter">
+                {countCompleteStages(task, columns)}/{columns.length} complete
+              </span>
+            </div>
             <PipelineTrack task={task} columns={columns} isDetail onToggleStage={onToggleStage} />
           </div>
 
           <div className="detail-pipeline-section">
-            <div className="detail-pipeline-title">Subtasks</div>
+            <div className="detail-section-header">
+              <span className="detail-pipeline-title">Subtasks</span>
+              {task.subtasks.length > 0 ? (
+                <span className="detail-section-counter">
+                  {countCompleteSubtasks(task)}/{task.subtasks.length} done
+                </span>
+              ) : null}
+            </div>
             <SubtaskChecklist
               subtasks={task.subtasks}
               teamMembers={teamMembers}
@@ -178,27 +208,34 @@ export function TaskDetailModal({
           </div>
 
           <div className="detail-pipeline-section">
-            <div className="detail-pipeline-title">Attachments</div>
+            <div className="detail-section-header">
+              <span className="detail-pipeline-title">Attachments</span>
+              {task.attachments.length > 0 ? (
+                <span className="detail-section-counter">{task.attachments.length}</span>
+              ) : null}
+            </div>
             <AttachmentList
               attachments={task.attachments}
               isUploading={isUploadingAttachment}
               onUpload={(file) => onUploadAttachment(task.id, file)}
               onDownload={onDownloadAttachment}
               onDelete={(attachmentId) => onDeleteAttachment(task.id, attachmentId)}
+              onNotify={onNotify}
             />
           </div>
 
           <div className="detail-actions">
             <button className="btn-danger" type="button" onClick={() => onDelete(task.id)}>
+              <Trash2 size={13.5} aria-hidden="true" />
               Delete
             </button>
-            <Tooltip label="Duplicate this task">
+            <Tooltip label="Clone this task and its subtasks">
               <button
                 className="btn-secondary"
                 type="button"
                 onClick={() => onDuplicate(task.id)}
               >
-                <Copy size={13} />
+                <Copy size={13.5} aria-hidden="true" />
                 Duplicate
               </button>
             </Tooltip>
@@ -207,6 +244,7 @@ export function TaskDetailModal({
               Close
             </button>
             <button className="btn-primary" type="button" onClick={() => onEdit(task.id)}>
+              <Pencil size={13.5} aria-hidden="true" />
               Edit Task
             </button>
           </div>

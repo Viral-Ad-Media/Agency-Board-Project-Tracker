@@ -14,9 +14,8 @@ import { ActivityLogView } from "./ActivityLogView";
 import { AppHeader } from "./AppHeader";
 import { ColumnSettingsModal } from "./ColumnSettingsModal";
 import { ConfirmActionModal } from "./ConfirmActionModal";
-import { ConfirmDeleteModal } from "./ConfirmDeleteModal";
 import { EmptyBoardState } from "./EmptyBoardState";
-import { FilterBar } from "./FilterBar";
+import { FilterBar, type BoardSortKey } from "./FilterBar";
 import { ImportConfirmModal } from "./ImportConfirmModal";
 import { ProductTour } from "./ProductTour";
 import { ProjectDetailModal } from "./ProjectDetailModal";
@@ -24,48 +23,65 @@ import { ProjectFormModal, type ProjectFormState } from "./ProjectFormModal";
 import { ProjectsView } from "./ProjectsView";
 import { ResourceFormModal, type ResourceFormState } from "./ResourceFormModal";
 import { SubscriptionsView } from "./SubscriptionsView";
-import { SummaryBar } from "./SummaryBar";
+import { SummaryBar, type StatusTriageFilter } from "./SummaryBar";
 import { TaskBoard } from "./TaskBoard";
 import { TaskDetailModal } from "./TaskDetailModal";
 import { TaskFormModal } from "./TaskFormModal";
 import { TeamSettingsModal } from "./TeamSettingsModal";
-import { UndoToast } from "./UndoToast";
+import { ToastRegion, type ToastItem, type ToastTone } from "./ToastRegion";
 import { WelcomeModal } from "./WelcomeModal";
 import { WorkspaceSettingsModal } from "./WorkspaceSettingsModal";
 import { ONBOARDING_STORAGE_KEY, normalizeOnboardingSeen } from "../lib/onboarding";
+import { sanitizeExternalUrl } from "../lib/security";
 import {
+  MAX_IMPORT_FILE_BYTES,
+  MAX_IMPORT_TASKS,
   createEmptyForm,
+  formatFileSize,
   generateId,
+  generateUuid,
   getMissingFields,
   isColumnComplete,
   isDueSoon,
   isOverdue,
   normalizeTask,
   syncStagesWithColumn,
+  type ActivityEntityType,
+  type ActivityEntry,
   type BoardColumnDef,
   type Column,
   type InvalidField,
   type Priority,
   type Project,
   type Task,
+  type TaskAttachment,
   type TaskFormState,
   type TeamMember,
+  type WorkspaceResource,
 } from "../lib/tasks";
 import { createClient } from "../lib/supabase/client";
 import * as workspaceApi from "../lib/workspace";
 import { toTeamMemberDefs, type CurrentWorkspace, type WorkspaceMember } from "../lib/workspace";
-import type {
-  ActivityEntityType,
-  ActivityEntry,
-  TaskAttachment,
-  WorkspaceResource,
-} from "../lib/tasks";
 
 const UNDO_WINDOW_MS = 6000;
+const TOAST_DURATION_MS = 4500;
 const REALTIME_DEBOUNCE_MS = 400;
 
+const PRIORITY_RANK: Record<Priority, number> = {
+  High: 0,
+  Medium: 1,
+  Low: 2,
+};
+
 function createEmptyProjectForm(): ProjectFormState {
-  return { name: "", client: "", description: "", status: "planning", startDate: "", targetDate: "" };
+  return {
+    name: "",
+    client: "",
+    description: "",
+    status: "planning",
+    startDate: "",
+    targetDate: "",
+  };
 }
 
 function createEmptyResourceForm(): ResourceFormState {
@@ -105,6 +121,7 @@ export function Board({
 }: BoardProps) {
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const [columns, setColumns] = useState<BoardColumnDef[]>(initialColumns);
   const [members, setMembers] = useState<WorkspaceMember[]>(initialMembers);
@@ -118,13 +135,18 @@ export function Board({
   );
   const [activityLog, setActivityLog] = useState<ActivityEntry[]>(initialActivityLog);
   const [view, setView] = useState<"board" | "projects" | "resources" | "activity">("board");
+
   const [isResourceFormOpen, setIsResourceFormOpen] = useState(false);
   const [isResourceFormInvalid, setIsResourceFormInvalid] = useState(false);
   const [editingResourceId, setEditingResourceId] = useState<string | null>(null);
   const [resourceFormData, setResourceFormData] = useState<ResourceFormState>(() =>
     createEmptyResourceForm(),
   );
+
   const [boardProjectFilter, setBoardProjectFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState<StatusTriageFilter>("all");
+  const [sortBy, setSortBy] = useState<BoardSortKey>("manual");
+
   const [isProjectFormOpen, setIsProjectFormOpen] = useState(false);
   const [isProjectFormInvalid, setIsProjectFormInvalid] = useState(false);
   const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
@@ -132,9 +154,11 @@ export function Board({
   const [projectFormData, setProjectFormData] = useState<ProjectFormState>(() =>
     createEmptyProjectForm(),
   );
+
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragOverColumn, setDragOverColumn] = useState<Column | null>(null);
   const [isFormOpen, setIsFormOpen] = useState(false);
+  const [selectedColumnId, setSelectedColumnId] = useState<Column>(initialColumns[0]?.id ?? "");
   const [isColumnSettingsOpen, setIsColumnSettingsOpen] = useState(false);
   const [isTeamSettingsOpen, setIsTeamSettingsOpen] = useState(false);
   const [isWorkspaceSettingsOpen, setIsWorkspaceSettingsOpen] = useState(false);
@@ -156,11 +180,11 @@ export function Board({
     null,
   );
   const [isUploadingAttachment, setIsUploadingAttachment] = useState(false);
-  const invalidTimerRef = useRef<number | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+
   const undoTimerRef = useRef<number | null>(null);
+  const pendingAttachmentCleanupRef = useRef<string[]>([]);
   const refreshTimerRef = useRef<number | null>(null);
-  const projectInvalidTimerRef = useRef<number | null>(null);
-  const resourceInvalidTimerRef = useRef<number | null>(null);
 
   const teamMembers = useMemo(() => toTeamMemberDefs(members), [members]);
   const currentMember = useMemo(
@@ -168,6 +192,36 @@ export function Board({
     [members, workspace.userId],
   );
   const isOwner = currentMember?.role === "owner";
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((current) => current.filter((item) => item.id !== id));
+  }, []);
+
+  const notify = useCallback(
+    (message: string, tone: ToastTone = "info") => {
+      const id = generateId("toast");
+      setToasts((current) => [...current.slice(-3), { id, message, tone }]);
+      window.setTimeout(() => {
+        setToasts((current) => current.filter((item) => item.id !== id));
+      }, TOAST_DURATION_MS);
+    },
+    [],
+  );
+
+  const reportError = useCallback(
+    (error: unknown, message: string) => {
+      console.error(error);
+      notify(message, "error");
+    },
+    [notify],
+  );
+
+  const handleResourceTotalChange = useCallback((projectId: string, total: number) => {
+    setResourceTotals((current) => {
+      if (current[projectId] === total) return current;
+      return { ...current, [projectId]: total };
+    });
+  }, []);
 
   useEffect(() => {
     try {
@@ -205,92 +259,181 @@ export function Board({
 
   useEffect(() => {
     const filter = `workspace_id=eq.${workspace.id}`;
-    const channel = supabase
-      .channel(`workspace-${workspace.id}`)
-      .on("postgres_changes", { event: "*", schema: "public", table: "tasks", filter }, refreshBoard)
-      .on(
+    const tables = [
+      "tasks",
+      "subtasks",
+      "task_assignees",
+      "task_attachments",
+      "board_columns",
+      "workspace_members",
+      "projects",
+      "project_features",
+      "project_requirements",
+      "project_resources",
+      "workspace_resources",
+      "activity_log",
+    ];
+
+    let channel = supabase.channel(`workspace-${workspace.id}`);
+    tables.forEach((table) => {
+      channel = channel.on(
         "postgres_changes",
-        { event: "*", schema: "public", table: "subtasks", filter },
+        { event: "*", schema: "public", table, filter },
         refreshBoard,
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "task_assignees", filter },
-        refreshBoard,
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "board_columns", filter },
-        refreshBoard,
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "workspace_members", filter },
-        refreshBoard,
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "projects", filter },
-        refreshBoard,
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "project_resources", filter },
-        refreshBoard,
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "workspace_resources", filter },
-        refreshBoard,
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "activity_log", filter },
-        refreshBoard,
-      )
-      .subscribe();
+      );
+    });
+    channel.subscribe();
 
     return () => {
       supabase.removeChannel(channel);
     };
   }, [supabase, workspace.id, refreshBoard]);
 
+  const anyModalOpen = Boolean(
+    pendingImport ||
+      pendingDeleteId ||
+      pendingDeleteProjectId ||
+      pendingDeleteResourceId ||
+      isColumnSettingsOpen ||
+      isTeamSettingsOpen ||
+      isWorkspaceSettingsOpen ||
+      isWelcomeOpen ||
+      isFormOpen ||
+      isProjectFormOpen ||
+      isResourceFormOpen ||
+      viewingProjectId ||
+      viewingId ||
+      isTourActive,
+  );
+
+  function closeFormModal() {
+    setIsFormOpen(false);
+    setEditingId(null);
+    setFormData(createEmptyForm());
+    setInvalidFields(new Set());
+  }
+
+  function closeProjectFormModal() {
+    setIsProjectFormOpen(false);
+    setEditingProjectId(null);
+    setProjectFormData(createEmptyProjectForm());
+    setIsProjectFormInvalid(false);
+  }
+
+  function closeResourceFormModal() {
+    setIsResourceFormOpen(false);
+    setEditingResourceId(null);
+    setResourceFormData(createEmptyResourceForm());
+    setIsResourceFormInvalid(false);
+  }
+
+  function markOnboardingSeen() {
+    try {
+      window.localStorage.setItem(ONBOARDING_STORAGE_KEY, JSON.stringify(true));
+    } catch (error) {
+      console.warn("onboarding localStorage write failed:", error);
+    }
+  }
+
+  function openAddModal(targetColumnId?: Column) {
+    setEditingId(null);
+    const base = createEmptyForm();
+    if (boardProjectFilter) {
+      base.projectId = boardProjectFilter;
+    }
+    setFormData(base);
+    setSelectedColumnId(targetColumnId ?? columns[0]?.id ?? "");
+    setInvalidFields(new Set());
+    setIsFormOpen(true);
+  }
+
+  function openAddProjectModal() {
+    setEditingProjectId(null);
+    setProjectFormData(createEmptyProjectForm());
+    setIsProjectFormInvalid(false);
+    setIsProjectFormOpen(true);
+  }
+
+  function openAddResourceModal() {
+    setEditingResourceId(null);
+    setResourceFormData(createEmptyResourceForm());
+    setIsResourceFormInvalid(false);
+    setIsResourceFormOpen(true);
+  }
+
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key !== "Escape") return;
+      if (event.key === "Escape") {
+        if (pendingImport) {
+          setPendingImport(null);
+        } else if (pendingDeleteId) {
+          setPendingDeleteId(null);
+        } else if (pendingDeleteProjectId) {
+          setPendingDeleteProjectId(null);
+        } else if (pendingDeleteResourceId) {
+          setPendingDeleteResourceId(null);
+        } else if (isWorkspaceSettingsOpen) {
+          setIsWorkspaceSettingsOpen(false);
+        } else if (isColumnSettingsOpen) {
+          setIsColumnSettingsOpen(false);
+        } else if (isTeamSettingsOpen) {
+          setIsTeamSettingsOpen(false);
+        } else if (isWelcomeOpen) {
+          setIsWelcomeOpen(false);
+          markOnboardingSeen();
+        } else if (isFormOpen) {
+          closeFormModal();
+        } else if (isProjectFormOpen) {
+          closeProjectFormModal();
+        } else if (isResourceFormOpen) {
+          closeResourceFormModal();
+        } else if (viewingProjectId) {
+          setViewingProjectId(null);
+        } else if (viewingId) {
+          setViewingId(null);
+        }
+        return;
+      }
 
-      if (pendingImport) {
-        setPendingImport(null);
-      } else if (pendingDeleteId) {
-        setPendingDeleteId(null);
-      } else if (isColumnSettingsOpen) {
-        setIsColumnSettingsOpen(false);
-      } else if (isTeamSettingsOpen) {
-        setIsTeamSettingsOpen(false);
-      } else if (isWelcomeOpen) {
-        setIsWelcomeOpen(false);
-        markOnboardingSeen();
-      } else if (isFormOpen) {
-        setIsFormOpen(false);
-        setEditingId(null);
-        setFormData(createEmptyForm());
-        setInvalidFields(new Set());
-      } else if (isProjectFormOpen) {
-        closeProjectFormModal();
-      } else if (isResourceFormOpen) {
-        closeResourceFormModal();
-      } else if (viewingProjectId) {
-        setViewingProjectId(null);
-      } else if (viewingId) {
-        setViewingId(null);
+      if (anyModalOpen || event.metaKey || event.ctrlKey || event.altKey) return;
+
+      const target = event.target as HTMLElement | null;
+      const tagName = target?.tagName.toLowerCase();
+      if (
+        tagName === "input" ||
+        tagName === "textarea" ||
+        tagName === "select" ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+
+      if (event.key === "/" && view === "board") {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (event.key.toLowerCase() === "n") {
+        event.preventDefault();
+        if (view === "projects") {
+          openAddProjectModal();
+        } else if (view === "resources") {
+          openAddResourceModal();
+        } else if (view === "board") {
+          openAddModal();
+        }
       }
     }
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    anyModalOpen,
+    view,
     pendingImport,
     pendingDeleteId,
+    pendingDeleteProjectId,
+    pendingDeleteResourceId,
+    isWorkspaceSettingsOpen,
     isColumnSettingsOpen,
     isTeamSettingsOpen,
     isWelcomeOpen,
@@ -299,24 +442,17 @@ export function Board({
     isResourceFormOpen,
     viewingProjectId,
     viewingId,
+    columns,
+    boardProjectFilter,
   ]);
 
   useEffect(() => {
     return () => {
-      if (invalidTimerRef.current !== null) {
-        window.clearTimeout(invalidTimerRef.current);
-      }
       if (undoTimerRef.current !== null) {
         window.clearTimeout(undoTimerRef.current);
       }
       if (refreshTimerRef.current !== null) {
         window.clearTimeout(refreshTimerRef.current);
-      }
-      if (projectInvalidTimerRef.current !== null) {
-        window.clearTimeout(projectInvalidTimerRef.current);
-      }
-      if (resourceInvalidTimerRef.current !== null) {
-        window.clearTimeout(resourceInvalidTimerRef.current);
       }
     };
   }, []);
@@ -357,7 +493,10 @@ export function Board({
   const visibleTasks = useMemo(() => {
     const query = search.trim().toLowerCase();
 
-    return tasks.filter((task) => {
+    const filtered = tasks.filter((task) => {
+      if (statusFilter === "overdue" && !isOverdue(task, columns)) return false;
+      if (statusFilter === "dueSoon" && !isDueSoon(task, columns)) return false;
+      if (statusFilter === "completed" && !isColumnComplete(columns, task.column)) return false;
       if (boardProjectFilter && task.projectId !== boardProjectFilter) return false;
       if (filterAssignee && !task.assignees.includes(filterAssignee)) return false;
       if (filterPriority && task.priority !== filterPriority) return false;
@@ -369,10 +508,34 @@ export function Board({
         task.desc.toLowerCase().includes(query)
       );
     });
-  }, [tasks, search, filterAssignee, filterPriority, boardProjectFilter]);
+
+    if (sortBy === "manual") return filtered;
+
+    return [...filtered].sort((a, b) => {
+      if (sortBy === "deadline") {
+        const da = a.deadline || "9999-99-99";
+        const db = b.deadline || "9999-99-99";
+        return da.localeCompare(db);
+      }
+      return PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
+    });
+  }, [
+    tasks,
+    columns,
+    search,
+    statusFilter,
+    filterAssignee,
+    filterPriority,
+    boardProjectFilter,
+    sortBy,
+  ]);
 
   const isFiltering = Boolean(
-    search.trim() || filterAssignee || filterPriority || boardProjectFilter,
+    search.trim() ||
+      filterAssignee ||
+      filterPriority ||
+      boardProjectFilter ||
+      statusFilter !== "all",
   );
 
   const projectTaskCounts = useMemo(() => {
@@ -401,17 +564,14 @@ export function Board({
     setSearch("");
     setFilterAssignee("");
     setFilterPriority("");
+    setBoardProjectFilter("");
+    setStatusFilter("all");
   }
 
   const viewingTask = viewingId ? tasks.find((task) => task.id === viewingId) ?? null : null;
   const pendingDeleteTask = pendingDeleteId
     ? tasks.find((task) => task.id === pendingDeleteId) ?? null
     : null;
-
-  function reportError(error: unknown, message: string) {
-    console.error(error);
-    window.alert(message);
-  }
 
   const logActivity = useCallback(
     (entityType: ActivityEntityType, summary: string) => {
@@ -432,7 +592,6 @@ export function Board({
     setFormData((current) => ({ ...current, [key]: value }) as TaskFormState);
     setInvalidFields((current) => {
       if (!current.has(key)) return current;
-
       const next = new Set(current);
       next.delete(key);
       return next;
@@ -448,18 +607,10 @@ export function Board({
     }));
     setInvalidFields((current) => {
       if (!current.has("assignees")) return current;
-
       const next = new Set(current);
       next.delete("assignees");
       return next;
     });
-  }
-
-  function openAddModal() {
-    setEditingId(null);
-    setFormData(createEmptyForm());
-    setInvalidFields(new Set());
-    setIsFormOpen(true);
   }
 
   function openEditModal(id: string) {
@@ -467,6 +618,7 @@ export function Board({
     if (!task) return;
 
     setEditingId(id);
+    setSelectedColumnId(task.column);
     setFormData({
       name: task.name,
       client: task.client,
@@ -480,34 +632,16 @@ export function Board({
     setIsFormOpen(true);
   }
 
-  function closeFormModal() {
-    setIsFormOpen(false);
-    setEditingId(null);
-    setFormData(createEmptyForm());
-    setInvalidFields(new Set());
-  }
-
-  function closeDetailModal() {
-    setViewingId(null);
-  }
-
-  function closeConfirmModal() {
-    setPendingDeleteId(null);
-  }
-
   async function handleFormSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
     const missingFields = getMissingFields(formData);
     if (missingFields.length > 0) {
       setInvalidFields(new Set(missingFields));
-      if (invalidTimerRef.current !== null) {
-        window.clearTimeout(invalidTimerRef.current);
-      }
-      invalidTimerRef.current = window.setTimeout(() => setInvalidFields(new Set()), 2000);
       return;
     }
 
+    const targetCol = selectedColumnId || columns[0]?.id || "";
     const cleanTaskFields = {
       name: formData.name.trim(),
       client: formData.client.trim(),
@@ -520,14 +654,32 @@ export function Board({
 
     if (editingId) {
       const targetId = editingId;
+      const existing = tasks.find((item) => item.id === targetId);
+      const nextStages = existing
+        ? syncStagesWithColumn(existing.stages, columns, targetCol)
+        : {};
+
       setTasks((current) =>
-        current.map((task) => (task.id === targetId ? { ...task, ...cleanTaskFields } : task)),
+        current.map((task) =>
+          task.id === targetId
+            ? { ...task, ...cleanTaskFields, column: targetCol, stages: nextStages }
+            : task,
+        ),
       );
       closeFormModal();
-      closeDetailModal();
+      setViewingId(null);
 
       try {
         await workspaceApi.updateTask(supabase, workspace.id, targetId, cleanTaskFields);
+        if (existing && existing.column !== targetCol) {
+          await workspaceApi.moveTaskToColumn(
+            supabase,
+            targetId,
+            targetCol,
+            nextStages,
+            workspace.id,
+          );
+        }
         logActivity("task", `updated task "${cleanTaskFields.name}"`);
       } catch (error) {
         reportError(error, "Couldn't save your changes. Please refresh and try again.");
@@ -535,15 +687,16 @@ export function Board({
       return;
     }
 
-    const initialStages: Record<string, boolean> = {};
-    columns.forEach((column) => {
-      initialStages[column.id] = false;
-    });
+    const initialStages = syncStagesWithColumn(
+      Object.fromEntries(columns.map((column) => [column.id, false])),
+      columns,
+      targetCol,
+    );
 
     const newTask: Task = {
       id: generateId(),
       ...cleanTaskFields,
-      column: columns[0]?.id ?? "",
+      column: targetCol,
       stages: initialStages,
       subtasks: [],
       attachments: [],
@@ -552,7 +705,7 @@ export function Board({
 
     setTasks((current) => [...current, newTask]);
     closeFormModal();
-    closeDetailModal();
+    setViewingId(null);
 
     try {
       await workspaceApi.createTask(supabase, workspace.id, {
@@ -587,12 +740,14 @@ export function Board({
       );
 
       if (nextStages) {
-        workspaceApi.persistTaskStages(supabase, taskId, nextStages).catch((error) => {
-          reportError(error, "Couldn't save that change. Please refresh and try again.");
-        });
+        workspaceApi
+          .persistTaskStages(supabase, taskId, nextStages, workspace.id)
+          .catch((error) => {
+            reportError(error, "Couldn't save that stage change. Please refresh.");
+          });
       }
     },
-    [supabase],
+    [supabase, workspace.id, reportError],
   );
 
   const handleDragStart = useCallback((event: DragEvent<HTMLDivElement>, taskId: string) => {
@@ -635,7 +790,7 @@ export function Board({
 
       if (nextStages) {
         workspaceApi
-          .moveTaskToColumn(supabase, taskId, targetColumn, nextStages)
+          .moveTaskToColumn(supabase, taskId, targetColumn, nextStages, workspace.id)
           .then(() => {
             const columnName = columns.find((column) => column.id === targetColumn)?.name ?? "";
             logActivity("task", `moved "${movedTaskName}" to ${columnName}`);
@@ -645,7 +800,7 @@ export function Board({
           });
       }
     },
-    [columns, supabase, logActivity],
+    [columns, supabase, workspace.id, logActivity, reportError],
   );
 
   const handleDrop = useCallback(
@@ -657,14 +812,13 @@ export function Board({
       setDraggingId(null);
 
       if (!taskId) return;
-
       moveTaskToColumn(taskId, targetColumn);
     },
     [draggingId, moveTaskToColumn],
   );
 
   function handleEditFromDetail(taskId: string) {
-    closeDetailModal();
+    setViewingId(null);
     openEditModal(taskId);
   }
 
@@ -687,7 +841,7 @@ export function Board({
         projectId,
       })
       .catch((error) => {
-        reportError(error, "Couldn't change that task's project. Please refresh and try again.");
+        reportError(error, "Couldn't change that task's project. Please refresh.");
       });
   }
 
@@ -704,14 +858,12 @@ export function Board({
       id: generateId(),
       name: `${original.name} (Copy)`,
       subtasks: newSubtasks,
-      // Attachments live in Storage, not just the DB row — deliberately not
-      // copied (would need an actual file copy, not just a metadata insert).
       attachments: [],
       createdAt: Date.now(),
     };
 
     setTasks((current) => [...current, newTask]);
-    closeDetailModal();
+    setViewingId(null);
 
     try {
       await workspaceApi.createTask(supabase, workspace.id, {
@@ -738,17 +890,26 @@ export function Board({
           i,
         );
         if (subtask.done) {
-          await workspaceApi.toggleSubtask(supabase, subtask.id, true);
+          await workspaceApi.toggleSubtask(supabase, subtask.id, true, workspace.id);
         }
         if (subtask.assignee) {
-          await workspaceApi.assignSubtask(supabase, subtask.id, subtask.assignee);
+          await workspaceApi.assignSubtask(supabase, subtask.id, subtask.assignee, workspace.id);
         }
       }
 
       logActivity("task", `duplicated "${original.name}" as "${newTask.name}"`);
+      notify(`Duplicated "${original.name}".`, "success");
     } catch (error) {
       setTasks((current) => current.filter((task) => task.id !== newTask.id));
       reportError(error, "Couldn't duplicate that task. Please try again.");
+    }
+  }
+
+  function flushPendingAttachmentCleanup() {
+    if (pendingAttachmentCleanupRef.current.length > 0) {
+      const paths = pendingAttachmentCleanupRef.current;
+      pendingAttachmentCleanupRef.current = [];
+      void workspaceApi.removeAttachmentObjects(supabase, paths);
     }
   }
 
@@ -767,14 +928,20 @@ export function Board({
     }
 
     if (task) {
+      flushPendingAttachmentCleanup();
+      pendingAttachmentCleanupRef.current = task.attachments.map((a) => a.storagePath);
       setLastDeleted({ task, index });
+
       if (undoTimerRef.current !== null) {
         window.clearTimeout(undoTimerRef.current);
       }
-      undoTimerRef.current = window.setTimeout(() => setLastDeleted(null), UNDO_WINDOW_MS);
+      undoTimerRef.current = window.setTimeout(() => {
+        setLastDeleted(null);
+        flushPendingAttachmentCleanup();
+      }, UNDO_WINDOW_MS);
 
       workspaceApi
-        .deleteTask(supabase, taskId)
+        .deleteTask(supabase, taskId, workspace.id)
         .then(() => logActivity("task", `deleted task "${task.name}"`))
         .catch((error) => {
           reportError(error, "Couldn't delete that task on the server. Please refresh.");
@@ -789,12 +956,12 @@ export function Board({
       window.clearTimeout(undoTimerRef.current);
       undoTimerRef.current = null;
     }
+    pendingAttachmentCleanupRef.current = [];
 
     const { task, index } = lastDeleted;
     setLastDeleted(null);
     setTasks((current) => {
       if (current.some((item) => item.id === task.id)) return current;
-
       const next = [...current];
       next.splice(Math.min(index, next.length), 0, task);
       return next;
@@ -818,20 +985,22 @@ export function Board({
         const subtask = task.subtasks[i];
         await workspaceApi.addSubtask(supabase, workspace.id, task.id, subtask.id, subtask.title, i);
         if (subtask.done) {
-          await workspaceApi.toggleSubtask(supabase, subtask.id, true);
+          await workspaceApi.toggleSubtask(supabase, subtask.id, true, workspace.id);
         }
         if (subtask.assignee) {
-          await workspaceApi.assignSubtask(supabase, subtask.id, subtask.assignee);
+          await workspaceApi.assignSubtask(supabase, subtask.id, subtask.assignee, workspace.id);
         }
       }
 
       for (const attachment of task.attachments) {
         await workspaceApi.restoreTaskAttachment(supabase, workspace.id, task.id, attachment);
       }
+
+      notify(`Restored "${task.name}".`, "success");
     } catch (error) {
       reportError(
         error,
-        "Restored locally, but couldn't fully sync to the server. Please refresh to confirm.",
+        "Restored locally, couldn't fully sync to the server. Please refresh to confirm.",
       );
     }
   }
@@ -876,7 +1045,7 @@ export function Board({
       ),
     );
 
-    workspaceApi.toggleSubtask(supabase, subtaskId, nextDone).catch((error) => {
+    workspaceApi.toggleSubtask(supabase, subtaskId, nextDone, workspace.id).catch((error) => {
       reportError(error, "Couldn't save that change. Please refresh and try again.");
     });
   }
@@ -895,7 +1064,7 @@ export function Board({
       ),
     );
 
-    workspaceApi.assignSubtask(supabase, subtaskId, assignee).catch((error) => {
+    workspaceApi.assignSubtask(supabase, subtaskId, assignee, workspace.id).catch((error) => {
       reportError(error, "Couldn't save that change. Please refresh and try again.");
     });
   }
@@ -909,7 +1078,7 @@ export function Board({
       ),
     );
 
-    workspaceApi.deleteSubtask(supabase, subtaskId).catch((error) => {
+    workspaceApi.deleteSubtask(supabase, subtaskId, workspace.id).catch((error) => {
       reportError(error, "Couldn't delete that subtask. Please refresh and try again.");
     });
   }
@@ -932,7 +1101,8 @@ export function Board({
             : task,
         ),
       );
-      logActivity("task", `attached "${file.name}" to a task`);
+      logActivity("task", `attached "${attachment.fileName}" to a task`);
+      notify(`Uploaded "${attachment.fileName}".`, "success");
     } catch (error) {
       reportError(error, "Couldn't upload that file. Please try again.");
     } finally {
@@ -963,7 +1133,7 @@ export function Board({
     );
 
     workspaceApi
-      .deleteTaskAttachment(supabase, attachmentId, attachment.storagePath)
+      .deleteTaskAttachment(supabase, attachmentId, attachment.storagePath, workspace.id)
       .catch((error) => {
         reportError(error, "Couldn't delete that file. Please refresh and try again.");
       });
@@ -974,8 +1144,9 @@ export function Board({
       current.map((column) => (column.id === columnId ? { ...column, name } : column)),
     );
 
-    workspaceApi.renameColumn(supabase, columnId, name).catch((error) => {
-      reportError(error, "Couldn't rename that column. Please refresh and try again.");
+    if (!name.trim()) return;
+    workspaceApi.renameColumn(supabase, columnId, name, workspace.id).catch((error) => {
+      reportError(error, "Couldn't rename that stage. Please refresh and try again.");
     });
   }
 
@@ -984,9 +1155,11 @@ export function Board({
       current.map((column) => (column.id === columnId ? { ...column, countsAsComplete } : column)),
     );
 
-    workspaceApi.toggleColumnComplete(supabase, columnId, countsAsComplete).catch((error) => {
-      reportError(error, "Couldn't save that change. Please refresh and try again.");
-    });
+    workspaceApi
+      .toggleColumnComplete(supabase, columnId, countsAsComplete, workspace.id)
+      .catch((error) => {
+        reportError(error, "Couldn't save that change. Please refresh and try again.");
+      });
   }
 
   function moveColumn(columnId: string, direction: "up" | "down") {
@@ -1000,8 +1173,8 @@ export function Board({
       const next = [...current];
       [next[index], next[targetIndex]] = [next[targetIndex], next[index]];
 
-      workspaceApi.reorderColumns(supabase, next).catch((error) => {
-        reportError(error, "Couldn't save the new column order. Please refresh and try again.");
+      workspaceApi.reorderColumns(supabase, next, workspace.id).catch((error) => {
+        reportError(error, "Couldn't save the new column order. Please refresh.");
       });
 
       return next;
@@ -1016,7 +1189,7 @@ export function Board({
     setColumns((current) => current.filter((column) => column.id !== columnId));
 
     workspaceApi
-      .deleteColumn(supabase, columnId)
+      .deleteColumn(supabase, columnId, workspace.id)
       .then(() => logActivity("column", `deleted column "${columnName}"`))
       .catch((error) => {
         reportError(error, "Couldn't delete that column. Please refresh and try again.");
@@ -1045,7 +1218,7 @@ export function Board({
     setMembers((current) => current.filter((member) => member.id !== memberId));
 
     workspaceApi
-      .removeMember(supabase, memberId)
+      .removeMember(supabase, memberId, workspace.id)
       .then(() => logActivity("member", `removed ${memberName} from the team`))
       .catch((error) => {
         reportError(error, "Couldn't remove that member. Please refresh and try again.");
@@ -1064,12 +1237,6 @@ export function Board({
     return token;
   }
 
-  function openAddProjectModal() {
-    setEditingProjectId(null);
-    setProjectFormData(createEmptyProjectForm());
-    setIsProjectFormOpen(true);
-  }
-
   function openEditProjectModal(project: Project) {
     setEditingProjectId(project.id);
     setProjectFormData({
@@ -1081,17 +1248,15 @@ export function Board({
       targetDate: project.targetDate,
     });
     setViewingProjectId(null);
+    setIsProjectFormInvalid(false);
     setIsProjectFormOpen(true);
-  }
-
-  function closeProjectFormModal() {
-    setIsProjectFormOpen(false);
-    setEditingProjectId(null);
-    setProjectFormData(createEmptyProjectForm());
   }
 
   function setProjectFormValue(key: keyof ProjectFormState, value: string) {
     setProjectFormData((current) => ({ ...current, [key]: value }) as ProjectFormState);
+    if (key === "name" && value.trim()) {
+      setIsProjectFormInvalid(false);
+    }
   }
 
   async function handleProjectFormSubmit(event: FormEvent<HTMLFormElement>) {
@@ -1100,10 +1265,6 @@ export function Board({
     const name = projectFormData.name.trim();
     if (!name) {
       setIsProjectFormInvalid(true);
-      if (projectInvalidTimerRef.current !== null) {
-        window.clearTimeout(projectInvalidTimerRef.current);
-      }
-      projectInvalidTimerRef.current = window.setTimeout(() => setIsProjectFormInvalid(false), 2000);
       return;
     }
 
@@ -1124,7 +1285,7 @@ export function Board({
       closeProjectFormModal();
 
       try {
-        await workspaceApi.updateProject(supabase, targetId, cleanFields);
+        await workspaceApi.updateProject(supabase, targetId, cleanFields, workspace.id);
         logActivity("project", `updated project "${cleanFields.name}"`);
       } catch (error) {
         reportError(error, "Couldn't save your changes. Please refresh and try again.");
@@ -1133,7 +1294,7 @@ export function Board({
     }
 
     const newProject: Project = {
-      id: generateId("project"),
+      id: generateUuid(),
       ...cleanFields,
       createdAt: Date.now(),
     };
@@ -1144,48 +1305,45 @@ export function Board({
     try {
       await workspaceApi.createProject(supabase, workspace.id, newProject);
       logActivity("project", `created project "${newProject.name}"`);
+      notify(`Created project "${newProject.name}".`, "success");
     } catch (error) {
       setProjects((current) => current.filter((project) => project.id !== newProject.id));
       reportError(error, "Couldn't create that project. Please try again.");
     }
   }
 
-  function deleteProject(projectId: string) {
+  function confirmDeleteProject() {
+    if (!pendingDeleteProjectId) return;
+    const projectId = pendingDeleteProjectId;
+    setPendingDeleteProjectId(null);
+
     const projectName = projects.find((project) => project.id === projectId)?.name ?? "";
     setProjects((current) => current.filter((project) => project.id !== projectId));
     setTasks((current) =>
       current.map((task) => (task.projectId === projectId ? { ...task, projectId: "" } : task)),
     );
+    setResourceTotals((current) => {
+      const next = { ...current };
+      delete next[projectId];
+      return next;
+    });
     setViewingProjectId(null);
     if (boardProjectFilter === projectId) {
       setBoardProjectFilter("");
     }
 
     workspaceApi
-      .deleteProject(supabase, projectId)
+      .deleteProject(supabase, projectId, workspace.id)
       .then(() => logActivity("project", `deleted project "${projectName}"`))
       .catch((error) => {
         reportError(error, "Couldn't delete that project. Please refresh and try again.");
       });
   }
 
-  function confirmDeleteProject() {
-    if (!pendingDeleteProjectId) return;
-    const projectId = pendingDeleteProjectId;
-    setPendingDeleteProjectId(null);
-    deleteProject(projectId);
-  }
-
   function viewProjectBoard(projectId: string) {
     setBoardProjectFilter(projectId);
     setViewingProjectId(null);
     setView("board");
-  }
-
-  function openAddResourceModal() {
-    setEditingResourceId(null);
-    setResourceFormData(createEmptyResourceForm());
-    setIsResourceFormOpen(true);
   }
 
   function openEditResourceModal(resource: WorkspaceResource) {
@@ -1201,17 +1359,15 @@ export function Board({
       notes: resource.notes,
       ownerId: resource.ownerId,
     });
+    setIsResourceFormInvalid(false);
     setIsResourceFormOpen(true);
-  }
-
-  function closeResourceFormModal() {
-    setIsResourceFormOpen(false);
-    setEditingResourceId(null);
-    setResourceFormData(createEmptyResourceForm());
   }
 
   function setResourceFormValue(key: keyof ResourceFormState, value: string) {
     setResourceFormData((current) => ({ ...current, [key]: value }) as ResourceFormState);
+    if (key === "name" && value.trim()) {
+      setIsResourceFormInvalid(false);
+    }
   }
 
   async function handleResourceFormSubmit(event: FormEvent<HTMLFormElement>) {
@@ -1220,24 +1376,23 @@ export function Board({
     const name = resourceFormData.name.trim();
     if (!name) {
       setIsResourceFormInvalid(true);
-      if (resourceInvalidTimerRef.current !== null) {
-        window.clearTimeout(resourceInvalidTimerRef.current);
-      }
-      resourceInvalidTimerRef.current = window.setTimeout(
-        () => setIsResourceFormInvalid(false),
-        2000,
-      );
+      return;
+    }
+
+    const safeUrl = sanitizeExternalUrl(resourceFormData.url);
+    if (safeUrl === null) {
+      notify("Enter a valid http:// or https:// URL for that subscription.", "error");
       return;
     }
 
     const cleanFields = {
       name,
       category: resourceFormData.category,
-      cost: Number.parseFloat(resourceFormData.cost) || 0,
+      cost: Math.max(0, Number.parseFloat(resourceFormData.cost) || 0),
       billingCycle: resourceFormData.billingCycle,
       status: resourceFormData.status,
       renewalDate: resourceFormData.renewalDate,
-      url: resourceFormData.url.trim(),
+      url: safeUrl,
       notes: resourceFormData.notes.trim(),
       ownerId: resourceFormData.ownerId,
     };
@@ -1252,7 +1407,7 @@ export function Board({
       closeResourceFormModal();
 
       try {
-        await workspaceApi.updateWorkspaceResource(supabase, targetId, cleanFields);
+        await workspaceApi.updateWorkspaceResource(supabase, targetId, cleanFields, workspace.id);
         logActivity("resource", `updated subscription "${cleanFields.name}"`);
       } catch (error) {
         reportError(error, "Couldn't save your changes. Please refresh and try again.");
@@ -1261,7 +1416,7 @@ export function Board({
     }
 
     const newResource: WorkspaceResource = {
-      id: generateId("resource"),
+      id: generateUuid(),
       ...cleanFields,
       createdAt: Date.now(),
     };
@@ -1272,29 +1427,28 @@ export function Board({
     try {
       await workspaceApi.createWorkspaceResource(supabase, workspace.id, newResource);
       logActivity("resource", `added subscription "${newResource.name}"`);
+      notify(`Added "${newResource.name}" to subscriptions.`, "success");
     } catch (error) {
       setWorkspaceResources((current) => current.filter((r) => r.id !== newResource.id));
       reportError(error, "Couldn't add that subscription. Please try again.");
     }
   }
 
-  function deleteResource(resourceId: string) {
-    const resourceName = workspaceResources.find((resource) => resource.id === resourceId)?.name ?? "";
-    setWorkspaceResources((current) => current.filter((resource) => resource.id !== resourceId));
-
-    workspaceApi
-      .deleteWorkspaceResource(supabase, resourceId)
-      .then(() => logActivity("resource", `deleted subscription "${resourceName}"`))
-      .catch((error) => {
-        reportError(error, "Couldn't delete that subscription. Please refresh and try again.");
-      });
-  }
-
   function confirmDeleteResource() {
     if (!pendingDeleteResourceId) return;
     const resourceId = pendingDeleteResourceId;
     setPendingDeleteResourceId(null);
-    deleteResource(resourceId);
+
+    const resourceName =
+      workspaceResources.find((resource) => resource.id === resourceId)?.name ?? "";
+    setWorkspaceResources((current) => current.filter((resource) => resource.id !== resourceId));
+
+    workspaceApi
+      .deleteWorkspaceResource(supabase, resourceId, workspace.id)
+      .then(() => logActivity("resource", `deleted subscription "${resourceName}"`))
+      .catch((error) => {
+        reportError(error, "Couldn't delete that subscription. Please refresh and try again.");
+      });
   }
 
   async function handleSignOut() {
@@ -1313,37 +1467,11 @@ export function Board({
     try {
       await workspaceApi.updateWorkspaceName(supabase, workspace.id, name);
       logActivity("workspace", `renamed the workspace from "${previousName}" to "${name}"`);
+      notify(`Workspace renamed to "${name}".`, "success");
     } catch (error) {
       setWorkspaceName(previousName);
       reportError(error, "Couldn't rename the workspace. Please refresh and try again.");
     }
-  }
-
-  function markOnboardingSeen() {
-    try {
-      window.localStorage.setItem(ONBOARDING_STORAGE_KEY, JSON.stringify(true));
-    } catch (error) {
-      console.warn("onboarding localStorage write failed:", error);
-    }
-  }
-
-  function skipWelcome() {
-    setIsWelcomeOpen(false);
-    markOnboardingSeen();
-  }
-
-  function startTourFromWelcome() {
-    setIsWelcomeOpen(false);
-    markOnboardingSeen();
-    setIsTourActive(true);
-  }
-
-  function replayTour() {
-    setIsTourActive(true);
-  }
-
-  function finishTour() {
-    setIsTourActive(false);
   }
 
   function handleExport() {
@@ -1359,29 +1487,45 @@ export function Board({
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
+    notify("Exported board backup JSON.", "success");
   }
 
   function handleImportFile(file: File) {
+    if (file.size > MAX_IMPORT_FILE_BYTES) {
+      notify(
+        `Import files are limited to ${formatFileSize(MAX_IMPORT_FILE_BYTES)}.`,
+        "error",
+      );
+      return;
+    }
+
     const reader = new FileReader();
 
     reader.onload = () => {
       try {
         const parsed = JSON.parse(String(reader.result));
-        const nextTasks = Array.isArray(parsed)
-          ? parsed
-              .map((item) => normalizeTask(item, columns, teamMembers, projects))
-              .filter((task): task is Task => Boolean(task))
-          : [];
+        if (!Array.isArray(parsed)) {
+          notify("Expected a JSON array of tasks.", "error");
+          return;
+        }
+        if (parsed.length > MAX_IMPORT_TASKS) {
+          notify(`Imports are capped at ${MAX_IMPORT_TASKS} tasks per file.`, "error");
+          return;
+        }
+
+        const nextTasks = parsed
+          .map((item) => normalizeTask(item, columns, teamMembers, projects, { preserveIds: false }))
+          .filter((task): task is Task => Boolean(task));
 
         if (nextTasks.length === 0) {
-          window.alert("No valid tasks were found in that file.");
+          notify("No valid tasks were found in that JSON file.", "error");
           return;
         }
 
         setPendingImport({ fileName: file.name, tasks: nextTasks });
       } catch (error) {
         console.warn("import parse failed:", error);
-        window.alert("That file isn't valid JSON.");
+        notify("That file isn't valid JSON.", "error");
       }
     };
 
@@ -1393,12 +1537,21 @@ export function Board({
 
     const importedTasks = pendingImport.tasks;
     const tasksToRemove = tasks;
+    const attachmentsToRemove = tasksToRemove.flatMap((t) =>
+      t.attachments.map((a) => a.storagePath),
+    );
     setTasks(importedTasks);
     setPendingImport(null);
     clearFilters();
 
     try {
-      await Promise.all(tasksToRemove.map((task) => workspaceApi.deleteTask(supabase, task.id)));
+      await Promise.all(
+        tasksToRemove.map((task) => workspaceApi.deleteTask(supabase, task.id, workspace.id)),
+      );
+      if (attachmentsToRemove.length > 0) {
+        await workspaceApi.removeAttachmentObjects(supabase, attachmentsToRemove);
+      }
+
       for (const task of importedTasks) {
         await workspaceApi.createTask(supabase, workspace.id, {
           id: task.id,
@@ -1423,110 +1576,129 @@ export function Board({
             i,
           );
           if (subtask.done) {
-            await workspaceApi.toggleSubtask(supabase, subtask.id, true);
+            await workspaceApi.toggleSubtask(supabase, subtask.id, true, workspace.id);
           }
           if (subtask.assignee) {
-            await workspaceApi.assignSubtask(supabase, subtask.id, subtask.assignee);
+            await workspaceApi.assignSubtask(supabase, subtask.id, subtask.assignee, workspace.id);
           }
         }
       }
+      logActivity("task", `imported ${importedTasks.length} tasks from backup`);
+      notify(`Imported ${importedTasks.length} tasks.`, "success");
     } catch (error) {
       reportError(
         error,
-        "Import saved locally, but syncing to the server failed partway through. Please refresh to confirm.",
+        "Import synced partway through. Please refresh to confirm board state.",
       );
     }
   }
 
-  function cancelImport() {
-    setPendingImport(null);
-  }
-
   return (
-    <main className="app-shell">
+    <div className="app-shell">
       <AppHeader
         workspaceName={workspaceName}
         view={view}
+        taskCount={tasks.length}
+        projectCount={projects.length}
+        memberCount={members.length}
         onViewChange={setView}
         onExport={handleExport}
         onImportFile={handleImportFile}
         onManageColumns={() => setIsColumnSettingsOpen(true)}
         onManageTeam={() => setIsTeamSettingsOpen(true)}
         onManageWorkspace={() => setIsWorkspaceSettingsOpen(true)}
-        onReplayTour={replayTour}
+        onReplayTour={() => setIsTourActive(true)}
         onSignOut={handleSignOut}
       />
-      {view === "projects" ? (
-        <ProjectsView
-          projects={projects}
-          taskCounts={projectTaskCounts}
-          resourceTotals={resourceTotals}
-          onAddProject={openAddProjectModal}
-          onOpenProject={(project) => setViewingProjectId(project.id)}
-        />
-      ) : view === "resources" ? (
-        <SubscriptionsView
-          resources={workspaceResources}
-          teamMembers={teamMembers}
-          onAddResource={openAddResourceModal}
-          onEditResource={openEditResourceModal}
-          onDeleteResource={setPendingDeleteResourceId}
-        />
-      ) : view === "activity" ? (
-        <ActivityLogView activity={activityLog} currentUserId={workspace.userId} />
-      ) : (
-        <>
-          <SummaryBar stats={stats} onAddTask={openAddModal} />
-          <FilterBar
-            search={search}
-            assignee={filterAssignee}
-            priority={filterPriority}
-            projectId={boardProjectFilter}
-            teamMembers={teamMembers}
+
+      <main className="app-main">
+        {view === "projects" ? (
+          <ProjectsView
             projects={projects}
-            matchCount={visibleTasks.length}
-            totalCount={tasks.length}
-            isFiltering={isFiltering}
-            onSearchChange={setSearch}
-            onAssigneeChange={setFilterAssignee}
-            onPriorityChange={(value) => setFilterPriority(value as "" | Priority)}
-            onProjectChange={setBoardProjectFilter}
-            onClear={clearFilters}
+            taskCounts={projectTaskCounts}
+            resourceTotals={resourceTotals}
+            onAddProject={openAddProjectModal}
+            onOpenProject={(project) => setViewingProjectId(project.id)}
+            onViewBoard={viewProjectBoard}
           />
-          {tasks.length === 0 ? (
-            <EmptyBoardState onAddTask={openAddModal} />
-          ) : (
-            <TaskBoard
-              columns={columns}
+        ) : view === "resources" ? (
+          <SubscriptionsView
+            resources={workspaceResources}
+            teamMembers={teamMembers}
+            onAddResource={openAddResourceModal}
+            onEditResource={openEditResourceModal}
+            onDeleteResource={setPendingDeleteResourceId}
+          />
+        ) : view === "activity" ? (
+          <ActivityLogView activity={activityLog} currentUserId={workspace.userId} />
+        ) : (
+          <>
+            <SummaryBar
+              stats={stats}
+              activeStatusFilter={statusFilter}
+              onStatusFilterChange={setStatusFilter}
+              onAddTask={() => openAddModal()}
+            />
+            <FilterBar
+              search={search}
+              assignee={filterAssignee}
+              priority={filterPriority}
+              projectId={boardProjectFilter}
+              sortBy={sortBy}
               teamMembers={teamMembers}
               projects={projects}
-              tasks={visibleTasks}
+              matchCount={visibleTasks.length}
+              totalCount={tasks.length}
               isFiltering={isFiltering}
-              draggingId={draggingId}
-              dragOverColumn={dragOverColumn}
-              onOpenTask={setViewingId}
-              onToggleStage={toggleStage}
-              onCardDragStart={handleDragStart}
-              onCardDragEnd={handleDragEnd}
-              onColumnDragOver={handleColumnDragOver}
-              onColumnDragLeave={handleColumnDragLeave}
-              onColumnDrop={handleDrop}
+              searchInputRef={searchInputRef}
+              onSearchChange={setSearch}
+              onAssigneeChange={setFilterAssignee}
+              onPriorityChange={(value) => setFilterPriority(value as "" | Priority)}
+              onProjectChange={setBoardProjectFilter}
+              onSortChange={setSortBy}
+              onClear={clearFilters}
             />
-          )}
-        </>
-      )}
+            {tasks.length === 0 ? (
+              <EmptyBoardState onAddTask={() => openAddModal()} />
+            ) : (
+              <TaskBoard
+                columns={columns}
+                teamMembers={teamMembers}
+                projects={projects}
+                tasks={visibleTasks}
+                isFiltering={isFiltering}
+                draggingId={draggingId}
+                dragOverColumn={dragOverColumn}
+                onOpenTask={setViewingId}
+                onQuickAddTask={(colId) => openAddModal(colId)}
+                onToggleStage={toggleStage}
+                onCardDragStart={handleDragStart}
+                onCardDragEnd={handleDragEnd}
+                onColumnDragOver={handleColumnDragOver}
+                onColumnDragLeave={handleColumnDragLeave}
+                onColumnDrop={handleDrop}
+              />
+            )}
+          </>
+        )}
+      </main>
+
       <TaskFormModal
         isOpen={isFormOpen}
         isEditing={Boolean(editingId)}
         formData={formData}
+        columns={columns}
+        selectedColumnId={selectedColumnId}
         invalidFields={invalidFields}
         teamMembers={teamMembers}
         projects={projects}
         onClose={closeFormModal}
         onSubmit={handleFormSubmit}
         onFieldChange={setFormValue}
+        onColumnChange={setSelectedColumnId}
         onToggleAssignee={toggleAssignee}
       />
+
       <ProjectFormModal
         isOpen={isProjectFormOpen}
         isEditing={Boolean(editingProjectId)}
@@ -1536,6 +1708,7 @@ export function Board({
         onSubmit={handleProjectFormSubmit}
         onFieldChange={setProjectFormValue}
       />
+
       <ProjectDetailModal
         project={viewingProject}
         supabase={supabase}
@@ -1545,12 +1718,17 @@ export function Board({
         onClose={() => setViewingProjectId(null)}
         onEdit={openEditProjectModal}
         onDelete={setPendingDeleteProjectId}
-        onDuplicated={(newProject) => {
+        onDuplicated={(newProject, clonedCost) => {
           setProjects((current) => [...current, newProject]);
+          setResourceTotals((current) => ({ ...current, [newProject.id]: clonedCost }));
           logActivity("project", `duplicated a project as "${newProject.name}"`);
+          notify(`Cloned project "${newProject.name}".`, "success");
         }}
+        onResourceTotalChange={handleResourceTotalChange}
         onViewBoard={viewProjectBoard}
+        onNotify={notify}
       />
+
       <ResourceFormModal
         isOpen={isResourceFormOpen}
         isEditing={Boolean(editingResourceId)}
@@ -1561,13 +1739,14 @@ export function Board({
         onSubmit={handleResourceFormSubmit}
         onFieldChange={setResourceFormValue}
       />
+
       <TaskDetailModal
         task={viewingTask}
         columns={columns}
         teamMembers={teamMembers}
         projects={projects}
         isUploadingAttachment={isUploadingAttachment}
-        onClose={closeDetailModal}
+        onClose={() => setViewingId(null)}
         onEdit={handleEditFromDetail}
         onDelete={setPendingDeleteId}
         onDuplicate={duplicateTask}
@@ -1581,33 +1760,45 @@ export function Board({
         onUploadAttachment={uploadAttachment}
         onDownloadAttachment={downloadAttachment}
         onDeleteAttachment={deleteAttachment}
+        onNotify={notify}
       />
-      <ConfirmDeleteModal
-        task={pendingDeleteTask}
-        onCancel={closeConfirmModal}
+
+      <ConfirmActionModal
+        isOpen={Boolean(pendingDeleteTask)}
+        title="Delete Task?"
+        message={
+          pendingDeleteTask
+            ? `"${pendingDeleteTask.name}" will be removed from the board. You'll have 6 seconds to undo.`
+            : ""
+        }
+        onCancel={() => setPendingDeleteId(null)}
         onConfirm={confirmDelete}
       />
+
       <ConfirmActionModal
         isOpen={Boolean(pendingDeleteProjectId)}
         title="Delete Project?"
-        message={`"${pendingDeleteProjectName}" and its features, requirements, and resources will be permanently deleted. Its tasks will stay on the board, unassigned from any project.`}
+        message={`"${pendingDeleteProjectName}" and its checklists and costed resources will be permanently deleted. Linked tasks stay on the board.`}
         onCancel={() => setPendingDeleteProjectId(null)}
         onConfirm={confirmDeleteProject}
       />
+
       <ConfirmActionModal
         isOpen={Boolean(pendingDeleteResourceId)}
         title="Delete Subscription?"
-        message={`"${pendingDeleteResourceName}" will be permanently removed from your subscriptions list.`}
+        message={`"${pendingDeleteResourceName}" will be permanently removed from your subscriptions ledger.`}
         onCancel={() => setPendingDeleteResourceId(null)}
         onConfirm={confirmDeleteResource}
       />
+
       <ImportConfirmModal
         fileName={pendingImport?.fileName ?? null}
         importCount={pendingImport?.tasks.length ?? 0}
         currentCount={tasks.length}
-        onCancel={cancelImport}
+        onCancel={() => setPendingImport(null)}
         onConfirm={confirmImport}
       />
+
       <ColumnSettingsModal
         isOpen={isColumnSettingsOpen}
         columns={columns}
@@ -1619,6 +1810,7 @@ export function Board({
         onDelete={deleteColumn}
         onAdd={addColumn}
       />
+
       <TeamSettingsModal
         isOpen={isTeamSettingsOpen}
         members={members}
@@ -1628,6 +1820,7 @@ export function Board({
         onRemove={removeMember}
         onInvite={inviteMember}
       />
+
       <WorkspaceSettingsModal
         isOpen={isWorkspaceSettingsOpen}
         name={workspaceName}
@@ -1635,13 +1828,28 @@ export function Board({
         onClose={() => setIsWorkspaceSettingsOpen(false)}
         onSave={renameWorkspace}
       />
-      <UndoToast taskName={lastDeleted?.task.name ?? null} onUndo={undoDelete} />
+
+      <ToastRegion
+        toasts={toasts}
+        onDismiss={dismissToast}
+        undoTaskName={lastDeleted?.task.name ?? null}
+        onUndo={undoDelete}
+      />
+
       <WelcomeModal
         isOpen={isWelcomeOpen}
-        onSkip={skipWelcome}
-        onStartTour={startTourFromWelcome}
+        onSkip={() => {
+          setIsWelcomeOpen(false);
+          markOnboardingSeen();
+        }}
+        onStartTour={() => {
+          setIsWelcomeOpen(false);
+          markOnboardingSeen();
+          setIsTourActive(true);
+        }}
       />
-      <ProductTour isActive={isTourActive} onFinish={finishTour} />
-    </main>
+
+      <ProductTour isActive={isTourActive} onFinish={() => setIsTourActive(false)} />
+    </div>
   );
 }

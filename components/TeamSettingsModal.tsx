@@ -1,8 +1,9 @@
 import { Check, Copy, Plus, Trash2, X } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import { Modal } from "./Modal";
 import { Tooltip } from "./Tooltip";
-import type { WorkspaceMember } from "../lib/workspace";
+import { getAvatarColor, getInitials } from "../lib/tasks";
+import { toTeamMemberDefs, type WorkspaceMember } from "../lib/workspace";
 
 type TeamSettingsModalProps = {
   isOpen: boolean;
@@ -29,6 +30,8 @@ export function TeamSettingsModal({
   const [error, setError] = useState("");
   const [copiedToken, setCopiedToken] = useState<string | null>(null);
   const [lastInviteToken, setLastInviteToken] = useState<string | null>(null);
+
+  const defs = useMemo(() => toTeamMemberDefs(members), [members]);
 
   async function handleInviteSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -57,7 +60,10 @@ export function TeamSettingsModal({
       .writeText(link)
       .then(() => {
         setCopiedToken(token);
-        window.setTimeout(() => setCopiedToken((current) => (current === token ? null : current)), 2000);
+        window.setTimeout(
+          () => setCopiedToken((current) => (current === token ? null : current)),
+          2000,
+        );
       })
       .catch(() => {
         window.prompt("Copy this invite link:", link);
@@ -65,14 +71,14 @@ export function TeamSettingsModal({
   }
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose}>
+    <Modal isOpen={isOpen} onClose={onClose} ariaLabel="Team Members">
       <div className="modal settings-modal">
         <div className="modal-header">
           <div>
-            <h2 className="modal-title">Team Members</h2>
+            <h2 className="modal-title">Workspace Team</h2>
             <p className="modal-subtitle">
-              Invite teammates by email. They&apos;ll get a real login and can be assigned to
-              tasks and subtasks once they accept.
+              Invite teammates by work email. Each member gets an isolated login and can be assigned
+              to tasks, subtasks, and subscriptions.
             </p>
           </div>
           <Tooltip label="Close">
@@ -88,25 +94,45 @@ export function TeamSettingsModal({
             const canRemove = isOwner && member.role !== "owner" && count === 0;
 
             return (
-              <li className="settings-row" key={member.id}>
-                <span className="settings-name settings-name-static">
-                  {member.name}
-                  <span
-                    className={`settings-status ${
-                      member.status === "active" ? "settings-status-active" : "settings-status-invited"
-                    }`}
-                  >
-                    {member.status === "active" ? "Active" : "Invited"}
-                  </span>
+              <li className="settings-row member-row" key={member.id}>
+                <span
+                  className="assignee-avatar member-row-avatar"
+                  style={{ background: getAvatarColor(defs, member.id) }}
+                  aria-hidden="true"
+                >
+                  {getInitials(member.name)}
                 </span>
-                <span className="settings-count">{count}</span>
+
+                <span className="member-row-info">
+                  <span className="member-row-top">
+                    <span className="member-row-name">{member.name}</span>
+                    {member.role === "owner" ? (
+                      <span className="settings-role-badge">Owner</span>
+                    ) : null}
+                    <span
+                      className={`settings-status ${
+                        member.status === "active"
+                          ? "settings-status-active"
+                          : "settings-status-invited"
+                      }`}
+                    >
+                      {member.status === "active" ? "Active" : "Invited"}
+                    </span>
+                  </span>
+                  <span className="member-row-email">{member.email}</span>
+                </span>
+
+                <Tooltip label={`${count} assigned item${count === 1 ? "" : "s"}`}>
+                  <span className="settings-count">{count}</span>
+                </Tooltip>
+
                 {isOwner ? (
                   <Tooltip
                     label={
                       member.role === "owner"
-                        ? "The workspace owner can't be removed"
+                        ? "Workspace owner can't be removed"
                         : count > 0
-                          ? "Unassign them from tasks and subtasks first"
+                          ? "Unassign from tasks & subtasks first"
                           : `Remove ${member.name}`
                     }
                   >
@@ -128,40 +154,63 @@ export function TeamSettingsModal({
 
         {isOwner ? (
           <>
-            <form className="settings-add" onSubmit={handleInviteSubmit}>
+            <form className="settings-add team-invite-form" onSubmit={handleInviteSubmit}>
               <input
                 className="form-input"
                 type="text"
-                placeholder="Name..."
+                maxLength={120}
+                placeholder="Teammate name..."
                 value={name}
                 onChange={(event) => setName(event.target.value)}
+                required
               />
               <input
                 className="form-input"
                 type="email"
-                placeholder="Email..."
+                placeholder="work@agency.com"
                 value={email}
                 onChange={(event) => setEmail(event.target.value)}
+                required
               />
-              <button className="btn-secondary settings-add-btn" type="submit" disabled={isSubmitting}>
-                <Plus size={14} />
-                {isSubmitting ? "Inviting..." : "Invite"}
+              <button
+                className="btn-secondary settings-add-btn"
+                type="submit"
+                disabled={isSubmitting}
+              >
+                <Plus size={14} aria-hidden="true" />
+                {isSubmitting ? "Creating..." : "Invite"}
               </button>
             </form>
-            {error ? <p className="auth-error">{error}</p> : null}
+
+            {error ? (
+              <p className="auth-error" role="alert" style={{ marginBottom: 12 }}>
+                {error}
+              </p>
+            ) : null}
+
             {lastInviteToken ? (
-              <div className="settings-invite-link">
-                <code>{`${typeof window !== "undefined" ? window.location.origin : ""}/invite/${lastInviteToken}`}</code>
-                <Tooltip label="Copy invite link">
-                  <button
-                    className="icon-btn"
-                    type="button"
-                    onClick={() => copyInviteLink(lastInviteToken)}
-                    aria-label="Copy invite link"
-                  >
-                    {copiedToken === lastInviteToken ? <Check size={13} /> : <Copy size={13} />}
-                  </button>
-                </Tooltip>
+              <div className="settings-invite-link" role="status">
+                <div className="settings-invite-copy">
+                  <span className="settings-invite-label">Shareable invite link ready</span>
+                  <code>{`${typeof window !== "undefined" ? window.location.origin : ""}/invite/${lastInviteToken}`}</code>
+                </div>
+                <button
+                  className="btn-secondary settings-copy-btn"
+                  type="button"
+                  onClick={() => copyInviteLink(lastInviteToken)}
+                >
+                  {copiedToken === lastInviteToken ? (
+                    <>
+                      <Check size={13} aria-hidden="true" />
+                      Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy size={13} aria-hidden="true" />
+                      Copy link
+                    </>
+                  )}
+                </button>
               </div>
             ) : null}
           </>

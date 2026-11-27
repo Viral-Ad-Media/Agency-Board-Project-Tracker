@@ -35,14 +35,14 @@ export function WorkspaceSettingsModal({
   }
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose}>
+    <Modal isOpen={isOpen} onClose={onClose} ariaLabel="Workspace Settings">
       <div className="modal settings-modal">
         <div className="modal-header">
           <div>
             <h2 className="modal-title">Workspace Settings</h2>
             <p className="modal-subtitle">
               {isOwner
-                ? "Rename your workspace."
+                ? "Update your agency workspace display name."
                 : "Only the workspace owner can rename this workspace."}
             </p>
           </div>
@@ -59,9 +59,11 @@ export function WorkspaceSettingsModal({
             <input
               className="form-input"
               type="text"
+              maxLength={120}
               value={draftName}
               onChange={(event) => setDraftName(event.target.value)}
               disabled={!isOwner}
+              data-autofocus
               required
             />
           </label>
@@ -72,7 +74,7 @@ export function WorkspaceSettingsModal({
             </button>
             {isOwner ? (
               <button className="btn-primary" type="submit">
-                Save
+                Save Changes
               </button>
             ) : null}
           </div>
