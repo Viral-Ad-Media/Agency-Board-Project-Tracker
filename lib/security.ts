@@ -53,7 +53,7 @@ export function sanitizeExternalUrl(raw: string | null | undefined): string | nu
 }
 
 /**
- * Produces a path-traversal-safe filename segment for Supabase Storage object keys.
+ * Produces a path-traversal-safe filename segment for attachment storage paths.
  */
 export function sanitizeStorageSegment(fileName: string): string {
   const base = fileName.split(/[/\\]/).pop() ?? "";

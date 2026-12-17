@@ -1,9 +1,9 @@
 "use client";
 
-import { ArrowRight, CheckCircle2, Eye, EyeOff, LogOut } from "lucide-react";
+import { ArrowRight, Eye, EyeOff, LogOut } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
-import { createClient } from "../../../lib/supabase/client";
+import { authClient } from "../../../lib/auth-client";
 import { acceptInvite } from "../../../lib/workspace";
 
 const MIN_PASSWORD_LENGTH = 8;
@@ -27,7 +27,6 @@ export function InviteAcceptPanel({
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
-  const [needsConfirmation, setNeedsConfirmation] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const emailMismatch =
@@ -36,8 +35,7 @@ export function InviteAcceptPanel({
     currentUserEmail.toLowerCase() !== email.toLowerCase();
 
   async function finishAccept() {
-    const supabase = createClient();
-    await acceptInvite(supabase, token);
+    await acceptInvite(token);
     router.push("/");
     router.refresh();
   }
@@ -45,8 +43,7 @@ export function InviteAcceptPanel({
   async function handleSwitchAccount() {
     setError("");
     setIsSubmitting(true);
-    const supabase = createClient();
-    await supabase.auth.signOut();
+    await authClient.signOut();
     setIsSubmitting(false);
     router.refresh();
   }
@@ -80,32 +77,23 @@ export function InviteAcceptPanel({
 
     setError("");
     setIsSubmitting(true);
-    const supabase = createClient();
 
     if (mode === "login") {
-      const { error: signInError } = await supabase.auth.signInWithPassword({ email, password });
+      const { error: signInError } = await authClient.signIn.email({ email, password });
       if (signInError) {
         setIsSubmitting(false);
-        setError(signInError.message);
+        setError(signInError.message || "Invalid email or password.");
         return;
       }
     } else {
-      const { data, error: signUpError } = await supabase.auth.signUp({
+      const { error: signUpError } = await authClient.signUp.email({
         email,
         password,
-        options: {
-          data: { full_name: name.trim() },
-          emailRedirectTo: `${window.location.origin}/auth/callback?next=/invite/${encodeURIComponent(token)}`,
-        },
+        name: name.trim(),
       });
       if (signUpError) {
         setIsSubmitting(false);
-        setError(signUpError.message);
-        return;
-      }
-      if (!data.session) {
-        setIsSubmitting(false);
-        setNeedsConfirmation(true);
+        setError(signUpError.message || "Couldn't create your account.");
         return;
       }
     }
@@ -164,21 +152,6 @@ export function InviteAcceptPanel({
             {error}
           </p>
         ) : null}
-      </div>
-    );
-  }
-
-  if (needsConfirmation) {
-    return (
-      <div className="auth-notice" role="status">
-        <CheckCircle2 size={18} className="auth-notice-icon" aria-hidden="true" />
-        <div>
-          <strong>Verify your email to join</strong>
-          <p>
-            Check <strong>{email}</strong> for a confirmation link to finish joining this
-            workspace.
-          </p>
-        </div>
       </div>
     );
   }

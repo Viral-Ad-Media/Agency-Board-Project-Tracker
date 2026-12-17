@@ -1,27 +1,28 @@
 # Agency Board Task Tracker
 
-Agency Board Task Tracker is a multi-tenant Next.js SaaS app for managing agency work. Each sign-up creates its own workspace with real accounts, email invites, and Postgres-backed data isolated per workspace via Supabase Row Level Security. Inside a workspace, teams get a kanban task board, Projects (timeline, requirements, features, and costed resources), and a Subscriptions tracker for every tool and app the agency pays for — all synced live across everyone in the workspace.
+Agency Board Task Tracker is a multi-tenant Next.js SaaS app for managing agency work. Each sign-up creates its own workspace with real accounts powered by **Better Auth**, email invites, and **Neon Postgres** data managed through **Drizzle ORM** with strict server-side workspace isolation. Inside a workspace, teams get a kanban task board, Projects (timeline, requirements, features, and costed resources), and a Subscriptions tracker for every tool and app the agency pays for — all synced live via Server-Sent Events (SSE) on **Render**.
 
 ## Features
 
 ### Accounts & workspaces
 
-- Email/password sign-up, log-in, and sign-out, backed by Supabase Auth.
+- Email/password sign-up, log-in, and sign-out backed by Better Auth (`better-auth`) and HTTP-only session cookies.
 - Each sign-up bootstraps a new workspace with a default set of board columns (Initiate, Briefing, In Production, Review, Done, Live) and makes the signer-upper the workspace owner.
-- Owners invite teammates by email from the "Team" modal; invites generate a shareable `/invite/[token]` link. An invited member gets a real login, tied to that one workspace.
-- Every table is scoped by `workspace_id` with Postgres Row Level Security, so one workspace can never see another's data.
-- Realtime sync: task, column, project, and subscription changes made by any teammate appear live for everyone else in the workspace.
+- Owners invite teammates by email from the "Team" modal; invites generate a shareable single-use `/invite/[token]` link verified against the invited email address.
+- Every table is scoped by `workspace_id`, and every Server Action and Route Handler verifies active workspace membership (or owner role for admin actions) before touching Postgres.
+- Live sync: Server-Sent Events (`/api/workspace/events`) plus window-focus refresh keep changes made by teammates synced live across open tabs.
 
 ### Task board
 
 - Kanban board with editable workflow columns. Column management (rename, reorder, add, delete, and "counts as complete" flagging) from the "Columns" button in the header. A column can't be deleted while it still has cards.
 - Task cards with client, multiple assignees, priority, deadline, and overdue/due-soon status.
 - Drag and drop cards between columns, or use the "Move to" selector in the task detail view. Moving a card forward automatically marks earlier stages complete.
-- A per-task subtask checklist with add/toggle/assign/delete, separate from the stage pipeline.
-- Optionally assign a task to a Project (see below) from the task form or its detail view; assigned tasks show a project chip on their card.
+- Per-task subtask checklist with add/toggle/assign/delete, separate from the stage pipeline.
+- Private file attachments (up to 10 MB per file) stored in Neon Postgres (`attachment_blobs` `bytea` table) behind authenticated upload/download routes.
+- Optionally assign a task to a Project from the task form or its detail view; assigned tasks show a project chip on their card.
 - Search and filter bar (text search over name/client/description, plus assignee, priority, and project filters).
 - Summary stats for total, overdue, due-soon, and completed tasks.
-- Undo toast after deleting a task (6-second window).
+- Undo toast after deleting a task (6-second window, including attachment restoration).
 - Export the board to a JSON file and re-import it later (with a confirmation step before it replaces the board).
 
 ### Projects
@@ -48,10 +49,12 @@ Agency Board Task Tracker is a multi-tenant Next.js SaaS app for managing agency
 
 ## Tech Stack
 
-- Next.js `16.2.6` (App Router)
+- Next.js `16.2.6` (App Router + Server Actions + Route Handlers)
 - React `19.2.6`
 - TypeScript
-- Supabase: Postgres, Auth, Row Level Security, Realtime (`@supabase/supabase-js`, `@supabase/ssr`)
+- **Neon Postgres** (`pg`) + **Drizzle ORM** (`drizzle-orm`, `drizzle-kit`)
+- **Better Auth** (`better-auth` with `drizzleAdapter` & `nextCookies`)
+- **Render** Web Service deployment (`render.yaml` + `/api/health`)
 - CSS Modules are not used; global styling lives in `app/globals.css`
 - `next/font` for Syne and DM Sans
 - `lucide-react` for icons
@@ -59,9 +62,8 @@ Agency Board Task Tracker is a multi-tenant Next.js SaaS app for managing agency
 
 ## Requirements
 
-Next.js in this project requires Node.js `>=20.9.0`.
-
-You'll also need a Supabase project (free tier is enough for development).
+- Node.js `>=20.9.0` (Node 22 recommended on Render)
+- A **Neon** PostgreSQL database (free tier works great)
 
 ## Getting Started
 
@@ -71,20 +73,28 @@ You'll also need a Supabase project (free tier is enough for development).
    npm install
    ```
 
-2. Create a Supabase project, then copy `.env.example` to `.env.local` and fill in your project's URL and anon key:
+2. Create a Neon database, then copy `.env.example` to `.env.local` and fill in your values:
 
    ```bash
    cp .env.example .env.local
    ```
 
    ```text
-   NEXT_PUBLIC_SUPABASE_URL=
-   NEXT_PUBLIC_SUPABASE_ANON_KEY=
+   DATABASE_URL=postgresql://...
+   DATABASE_URL_UNPOOLED=postgresql://...
+   BETTER_AUTH_SECRET=<openssl rand -base64 32>
+   BETTER_AUTH_URL=http://localhost:3000
    ```
 
-   Without these, the app renders a "Supabase isn't configured yet" placeholder instead of crashing — nothing else will work until they're set.
+   Without `DATABASE_URL`, the app renders the marketing landing page instead of crashing.
 
-3. Apply the schema in `supabase/migrations/0001_init.sql` to your project (via the Supabase SQL editor, the Supabase CLI, or the Supabase MCP `apply_migration` tool).
+3. Apply the Drizzle SQL migration to your Neon database:
+
+   ```bash
+   npm run db:migrate
+   ```
+
+   *(Alternatively, run `drizzle/0000_init.sql` directly in the Neon SQL Editor, or run `npm run db:push` during development.)*
 
 4. Start the development server:
 
@@ -97,10 +107,14 @@ You'll also need a Supabase project (free tier is enough for development).
 ## Scripts
 
 ```bash
-npm run dev     # local development server
-npm run build   # production build + TypeScript check
-npm run start   # production server (after a build)
-npm run lint    # ESLint
+npm run dev          # local development server
+npm run build        # production build + TypeScript check
+npm run start        # production server bound to 0.0.0.0 (Render-ready)
+npm run lint         # ESLint
+npm run db:generate  # generate Drizzle migrations from lib/db/schema.ts
+npm run db:migrate   # apply migrations in drizzle/ to Neon Postgres
+npm run db:push      # push schema directly to Neon Postgres
+npm run db:studio    # open Drizzle Studio
 ```
 
 ## Project Structure
@@ -108,77 +122,63 @@ npm run lint    # ESLint
 ```text
 .
 ├── app/
-│   ├── auth/callback/route.ts   # OAuth/email-confirmation code exchange + auto-bootstrap
-│   ├── features/page.tsx        # Public product features overview
-│   ├── invite/[token]/          # Public invite-accept page + email-verified client panel
-│   ├── login/page.tsx
-│   ├── pricing/page.tsx         # Public early-access pricing & FAQ page
-│   ├── signup/page.tsx
-│   ├── error.tsx                # Client route error boundary
-│   ├── icon.tsx                 # Dynamic app icon
-│   ├── not-found.tsx            # Custom 404 page
-│   ├── robots.ts                # Crawler rules
-│   ├── globals.css              # Studio design tokens and global UI styles
-│   ├── layout.tsx               # Root layout, metadata, viewport, and font setup
-│   └── page.tsx                 # Server Component: resolves workspace or marketing home
+│   ├── actions/workspace.ts              # Authenticated Server Actions for all workspace CRUD
+│   ├── api/
+│   │   ├── auth/[...all]/route.ts        # Better Auth catch-all handler
+│   │   ├── health/route.ts               # Render health check (does not wake Neon)
+│   │   └── workspace/
+│   │       ├── attachments/route.ts      # Authenticated multipart file upload (bytea)
+│   │       ├── attachments/[id]/route.ts # Authenticated attachment download
+│   │       └── events/route.ts           # Authenticated SSE live-sync stream
+│   ├── features/page.tsx                 # Public product features overview
+│   ├── invite/[token]/                   # Public invite-accept page + client panel
+│   ├── login/                            # Server-checked login page + Better Auth form
+│   ├── pricing/page.tsx                  # Public early-access pricing & FAQ page
+│   ├── signup/                           # Server-checked signup page + workspace bootstrap form
+│   ├── error.tsx                         # Client route error boundary
+│   ├── icon.tsx                          # Dynamic app icon
+│   ├── not-found.tsx                     # Custom 404 page
+│   ├── robots.ts                         # Crawler rules
+│   ├── globals.css                       # Studio design tokens and global UI styles
+│   ├── layout.tsx                        # Root layout, metadata, viewport, and font setup
+│   └── page.tsx                          # Server Component: resolves workspace or marketing home
 ├── components/
-│   ├── Board.tsx                # Client orchestrator: board/project/subscription state & shortcuts
-│   ├── AppHeader, SummaryBar, FilterBar, TaskBoard, BoardColumn, TaskCard, PipelineTrack
-│   ├── TaskFormModal, TaskDetailModal, SubtaskChecklist, AttachmentList
-│   ├── ColumnSettingsModal, TeamSettingsModal, WorkspaceSettingsModal, WorkspaceBootstrapCard
-│   ├── ProjectsView, ProjectFormModal, ProjectDetailModal, ProjectChecklist
-│   ├── SubscriptionsView, ResourceFormModal, ActivityLogView
-│   ├── ConfirmActionModal, ImportConfirmModal, Modal, DetailItem, Tooltip, ToastRegion
-│   ├── WelcomeModal, ProductTour, EmptyBoardState
-│   └── marketing/               # MarketingShell, MarketingHome, marketingContent
+│   ├── Board.tsx                         # Client orchestrator: state, optimistic updates & SSE sync
+│   └── ...                               # Presentational board, project, subscription & modal UI
+├── drizzle/
+│   └── 0000_init.sql                     # Initial Postgres schema (Better Auth + app tables)
 ├── lib/
-│   ├── security.ts              # Redirect, external URL, storage filename, and CSV sanitizers
-│   ├── tasks.ts                 # Storage-agnostic domain types, UUID/ID helpers, and pure utilities
-│   ├── workspace.ts             # Supabase data-access layer
-│   ├── onboarding.ts            # Tour step content and onboarding storage helpers
-│   └── supabase/
-│       ├── client.ts      # Browser Supabase client
-│       └── server.ts      # Server Component / Route Handler Supabase client
-├── supabase/
-│   └── migrations/0001_init.sql   # Full schema, RLS policies, and auth/invite RPCs
-├── proxy.ts              # Next.js 16 middleware: session refresh + auth-gate redirects
-├── eslint.config.mjs
+│   ├── auth.ts                           # Server Better Auth instance + session helper
+│   ├── auth-client.ts                    # Browser Better Auth React client
+│   ├── db/
+│   │   ├── index.ts                      # Pooled pg + Drizzle client
+│   │   └── schema.ts                     # Full Drizzle schema (auth + multi-tenant domain)
+│   ├── realtime.ts                       # In-process workspace SSE pub/sub bus
+│   ├── security.ts                       # Redirect, URL, filename, and CSV sanitizers
+│   ├── tasks.ts                          # Storage-agnostic domain types & pure utilities
+│   ├── workspace-server.ts               # Server-only Drizzle queries & tenant access guards
+│   ├── workspace-types.ts                # Shared client/server workspace types
+│   └── workspace.ts                      # Client facade over Server Actions & attachment APIs
+├── drizzle.config.ts
 ├── next.config.mjs
+├── proxy.ts                              # Next.js 16 request proxy (cookie gate)
+├── render.yaml                           # Render Blueprint for Node Web Service deployment
+├── eslint.config.mjs
 ├── package.json
 └── tsconfig.json
 ```
 
-## App Architecture
+## Deploying to Render
 
-- `app/page.tsx` is an async Server Component. It resolves the caller's workspace via `getCurrentWorkspace()`, fetches all board/project/subscription data in `getBoardData()`, and passes it to `<Board>` as initial props.
-- `components/Board.tsx` is a client component that owns all interactive state (drag-and-drop, modals, forms, filters) and issues optimistic updates: it updates local state immediately, then persists the change through `lib/workspace.ts`, reverting and showing an error if the write fails.
-- A single Realtime channel per workspace listens for `postgres_changes` on every relevant table and triggers a debounced full refetch, so changes made by teammates show up live.
-- `proxy.ts` (Next.js 16's replacement for `middleware.ts`) refreshes the Supabase session on every request and redirects unauthenticated users to `/login` (except for `/login`, `/signup`, `/invite/*`, and `/auth/callback`). It no-ops if Supabase env vars aren't set, so the app doesn't crash before they're configured.
-- `lib/tasks.ts` stays storage-agnostic: it only knows about plain TypeScript shapes (`Task`, `Project`, `WorkspaceResource`, etc.) and pure functions over them, so the ~20 presentational components never talk to Supabase directly.
-- `lib/workspace.ts` is the only file that talks to Supabase for board/project/subscription data — it hand-maps Postgres rows to the app-level types from `lib/tasks.ts`.
+1. Push this repository to GitHub/GitLab and either import `render.yaml` as a **Render Blueprint** or create a **Web Service** manually:
+   - **Build Command:** `npm ci && npm run build`
+   - **Start Command:** `npm run start`
+   - **Health Check Path:** `/api/health`
+2. Set the environment variables in the Render dashboard:
+   - `DATABASE_URL` — your Neon pooled connection string (`-pooler...neon.tech/neondb?sslmode=require`)
+   - `DATABASE_URL_UNPOOLED` — *(optional)* your Neon direct connection string for migrations
+   - `BETTER_AUTH_SECRET` — auto-generated by `render.yaml`, or generate with `openssl rand -base64 32`
+   - `BETTER_AUTH_URL` — your public Render URL or custom domain (if omitted, falls back to Render's `RENDER_EXTERNAL_URL`)
+3. Apply the schema once to Neon (`npm run db:migrate` locally with `DATABASE_URL` set, or enable `preDeployCommand: npm run db:migrate` on paid Render plans).
 
-## Data Model
-
-The full schema lives in `supabase/migrations/0001_init.sql`. At a high level:
-
-- `workspaces`, `workspace_members` — one workspace per sign-up; members have a `role` (owner/member) and `status` (invited/active).
-- `board_columns`, `tasks`, `task_assignees`, `subtasks` — the kanban board. `tasks.project_id` optionally links a task to a project.
-- `projects`, `project_features`, `project_requirements`, `project_resources` — Projects and their checklists/costed resources.
-- `workspace_resources` — the Subscriptions tracker.
-
-Every table carries a denormalized `workspace_id` so Row Level Security policies are flat, joinless, single-table checks (`is_workspace_member(workspace_id)`), backed by two `SECURITY DEFINER` helper functions that avoid recursive RLS lookups on `workspace_members`. Board/task/project/subscription IDs are client-generated `text` ids (see `generateId()` in `lib/tasks.ts`) so optimistic UI updates don't have to wait on a round trip; workspace and membership rows use server-generated `uuid`s.
-
-## Auth & Invites
-
-- Sign-up calls `supabase.auth.signUp()`, then the `bootstrap_workspace` RPC to create the workspace, the owner's membership row, and default columns.
-- Invites go through `create_invite` (owner-only) and `get_invite_by_token` (publicly readable by token) RPCs; accepting one calls `accept_invite`, which links the invited row to the now-authenticated user.
-- A user can only belong to one workspace at a time — `accept_invite` rejects a second invite if the caller already has an active membership elsewhere, since there's no multi-workspace switcher UI yet (the schema supports it).
-
-## Deployment
-
-This is a standard Next.js app and can be deployed to any platform that supports it, such as Vercel or Netlify. Set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` as environment variables on your host, and make sure the migration has been applied to the Supabase project you point it at.
-
-```bash
-npm run build
-npm run start
-```
+> **Note on SSE & scaling:** `/api/workspace/events` uses an in-process pub/sub bus that works out of the box with zero extra services on a single Render Web Service instance, paired with window-focus/visibility refresh. If you scale horizontally to multiple Render instances later, swap `lib/realtime.ts` to Postgres `LISTEN`/`NOTIFY` or Redis pub/sub.

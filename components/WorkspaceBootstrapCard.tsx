@@ -3,7 +3,7 @@
 import { ArrowRight, LayoutGrid, LogOut } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
-import { createClient } from "../lib/supabase/client";
+import { authClient } from "../lib/auth-client";
 import { bootstrapWorkspace } from "../lib/workspace";
 
 type WorkspaceBootstrapCardProps = {
@@ -26,8 +26,7 @@ export function WorkspaceBootstrapCard({
     setIsSubmitting(true);
 
     try {
-      const supabase = createClient();
-      await bootstrapWorkspace(supabase, workspaceName.trim() || "My Agency");
+      await bootstrapWorkspace(workspaceName.trim() || "My Agency");
       router.refresh();
     } catch (err) {
       setIsSubmitting(false);
@@ -36,8 +35,7 @@ export function WorkspaceBootstrapCard({
   }
 
   async function handleSignOut() {
-    const supabase = createClient();
-    await supabase.auth.signOut();
+    await authClient.signOut();
     router.push("/login");
     router.refresh();
   }

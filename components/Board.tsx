@@ -59,7 +59,7 @@ import {
   type TeamMember,
   type WorkspaceResource,
 } from "../lib/tasks";
-import { createClient } from "../lib/supabase/client";
+import { authClient } from "../lib/auth-client";
 import * as workspaceApi from "../lib/workspace";
 import { toTeamMemberDefs, type CurrentWorkspace, type WorkspaceMember } from "../lib/workspace";
 
@@ -120,7 +120,6 @@ export function Board({
   initialActivityLog,
 }: BoardProps) {
   const router = useRouter();
-  const supabase = useMemo(() => createClient(), []);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const [columns, setColumns] = useState<BoardColumnDef[]>(initialColumns);
@@ -243,7 +242,7 @@ export function Board({
 
     refreshTimerRef.current = window.setTimeout(async () => {
       try {
-        const data = await workspaceApi.getBoardData(supabase, workspace.id);
+        const data = await workspaceApi.getBoardData(workspace.id);
         setColumns(data.columns);
         setMembers(data.members);
         setTasks(data.tasks);
@@ -252,42 +251,35 @@ export function Board({
         setWorkspaceResources(data.workspaceResources);
         setActivityLog(data.activityLog);
       } catch (error) {
-        console.error("Realtime refresh failed:", error);
+        console.error("Live board refresh failed:", error);
       }
     }, REALTIME_DEBOUNCE_MS);
-  }, [supabase, workspace.id]);
+  }, [workspace.id]);
 
   useEffect(() => {
-    const filter = `workspace_id=eq.${workspace.id}`;
-    const tables = [
-      "tasks",
-      "subtasks",
-      "task_assignees",
-      "task_attachments",
-      "board_columns",
-      "workspace_members",
-      "projects",
-      "project_features",
-      "project_requirements",
-      "project_resources",
-      "workspace_resources",
-      "activity_log",
-    ];
+    const eventSource = new EventSource("/api/workspace/events");
+    const handleSync = () => refreshBoard();
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        refreshBoard();
+      }
+    };
 
-    let channel = supabase.channel(`workspace-${workspace.id}`);
-    tables.forEach((table) => {
-      channel = channel.on(
-        "postgres_changes",
-        { event: "*", schema: "public", table, filter },
-        refreshBoard,
-      );
-    });
-    channel.subscribe();
+    eventSource.addEventListener("sync", handleSync);
+    window.addEventListener("focus", handleSync);
+    document.addEventListener("visibilitychange", handleVisibility);
 
     return () => {
-      supabase.removeChannel(channel);
+      eventSource.removeEventListener("sync", handleSync);
+      eventSource.close();
+      window.removeEventListener("focus", handleSync);
+      document.removeEventListener("visibilitychange", handleVisibility);
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
     };
-  }, [supabase, workspace.id, refreshBoard]);
+  }, [workspace.id, refreshBoard]);
 
   const anyModalOpen = Boolean(
     pendingImport ||
@@ -575,14 +567,11 @@ export function Board({
 
   const logActivity = useCallback(
     (entityType: ActivityEntityType, summary: string) => {
-      const actorName = currentMember?.name ?? "Someone";
-      workspaceApi
-        .logActivity(supabase, workspace.id, workspace.userId, actorName, entityType, summary)
-        .catch((error) => {
-          console.warn("Couldn't record activity log entry:", error);
-        });
+      workspaceApi.logActivity(workspace.id, entityType, summary).catch((error) => {
+        console.warn("Couldn't record activity log entry:", error);
+      });
     },
-    [supabase, workspace.id, workspace.userId, currentMember],
+    [workspace.id],
   );
 
   function setFormValue(
@@ -670,15 +659,9 @@ export function Board({
       setViewingId(null);
 
       try {
-        await workspaceApi.updateTask(supabase, workspace.id, targetId, cleanTaskFields);
+        await workspaceApi.updateTask(workspace.id, targetId, cleanTaskFields);
         if (existing && existing.column !== targetCol) {
-          await workspaceApi.moveTaskToColumn(
-            supabase,
-            targetId,
-            targetCol,
-            nextStages,
-            workspace.id,
-          );
+          await workspaceApi.moveTaskToColumn(targetId, targetCol, nextStages, workspace.id);
         }
         logActivity("task", `updated task "${cleanTaskFields.name}"`);
       } catch (error) {
@@ -708,7 +691,7 @@ export function Board({
     setViewingId(null);
 
     try {
-      await workspaceApi.createTask(supabase, workspace.id, {
+      await workspaceApi.createTask(workspace.id, {
         id: newTask.id,
         name: newTask.name,
         client: newTask.client,
@@ -740,14 +723,12 @@ export function Board({
       );
 
       if (nextStages) {
-        workspaceApi
-          .persistTaskStages(supabase, taskId, nextStages, workspace.id)
-          .catch((error) => {
-            reportError(error, "Couldn't save that stage change. Please refresh.");
-          });
+        workspaceApi.persistTaskStages(taskId, nextStages, workspace.id).catch((error) => {
+          reportError(error, "Couldn't save that stage change. Please refresh.");
+        });
       }
     },
-    [supabase, workspace.id, reportError],
+    [workspace.id, reportError],
   );
 
   const handleDragStart = useCallback((event: DragEvent<HTMLDivElement>, taskId: string) => {
@@ -790,7 +771,7 @@ export function Board({
 
       if (nextStages) {
         workspaceApi
-          .moveTaskToColumn(supabase, taskId, targetColumn, nextStages, workspace.id)
+          .moveTaskToColumn(taskId, targetColumn, nextStages, workspace.id)
           .then(() => {
             const columnName = columns.find((column) => column.id === targetColumn)?.name ?? "";
             logActivity("task", `moved "${movedTaskName}" to ${columnName}`);
@@ -800,7 +781,7 @@ export function Board({
           });
       }
     },
-    [columns, supabase, workspace.id, logActivity, reportError],
+    [columns, workspace.id, logActivity, reportError],
   );
 
   const handleDrop = useCallback(
@@ -831,7 +812,7 @@ export function Board({
     );
 
     workspaceApi
-      .updateTask(supabase, workspace.id, taskId, {
+      .updateTask(workspace.id, taskId, {
         name: task.name,
         client: task.client,
         desc: task.desc,
@@ -866,7 +847,7 @@ export function Board({
     setViewingId(null);
 
     try {
-      await workspaceApi.createTask(supabase, workspace.id, {
+      await workspaceApi.createTask(workspace.id, {
         id: newTask.id,
         name: newTask.name,
         client: newTask.client,
@@ -881,19 +862,12 @@ export function Board({
 
       for (let i = 0; i < newSubtasks.length; i += 1) {
         const subtask = newSubtasks[i];
-        await workspaceApi.addSubtask(
-          supabase,
-          workspace.id,
-          newTask.id,
-          subtask.id,
-          subtask.title,
-          i,
-        );
+        await workspaceApi.addSubtask(workspace.id, newTask.id, subtask.id, subtask.title, i);
         if (subtask.done) {
-          await workspaceApi.toggleSubtask(supabase, subtask.id, true, workspace.id);
+          await workspaceApi.toggleSubtask(subtask.id, true, workspace.id);
         }
         if (subtask.assignee) {
-          await workspaceApi.assignSubtask(supabase, subtask.id, subtask.assignee, workspace.id);
+          await workspaceApi.assignSubtask(subtask.id, subtask.assignee, workspace.id);
         }
       }
 
@@ -909,7 +883,7 @@ export function Board({
     if (pendingAttachmentCleanupRef.current.length > 0) {
       const paths = pendingAttachmentCleanupRef.current;
       pendingAttachmentCleanupRef.current = [];
-      void workspaceApi.removeAttachmentObjects(supabase, paths);
+      void workspaceApi.removeAttachmentObjects(paths, workspace.id);
     }
   }
 
@@ -941,7 +915,7 @@ export function Board({
       }, UNDO_WINDOW_MS);
 
       workspaceApi
-        .deleteTask(supabase, taskId, workspace.id)
+        .deleteTask(taskId, workspace.id)
         .then(() => logActivity("task", `deleted task "${task.name}"`))
         .catch((error) => {
           reportError(error, "Couldn't delete that task on the server. Please refresh.");
@@ -968,7 +942,7 @@ export function Board({
     });
 
     try {
-      await workspaceApi.createTask(supabase, workspace.id, {
+      await workspaceApi.createTask(workspace.id, {
         id: task.id,
         name: task.name,
         client: task.client,
@@ -983,17 +957,17 @@ export function Board({
 
       for (let i = 0; i < task.subtasks.length; i += 1) {
         const subtask = task.subtasks[i];
-        await workspaceApi.addSubtask(supabase, workspace.id, task.id, subtask.id, subtask.title, i);
+        await workspaceApi.addSubtask(workspace.id, task.id, subtask.id, subtask.title, i);
         if (subtask.done) {
-          await workspaceApi.toggleSubtask(supabase, subtask.id, true, workspace.id);
+          await workspaceApi.toggleSubtask(subtask.id, true, workspace.id);
         }
         if (subtask.assignee) {
-          await workspaceApi.assignSubtask(supabase, subtask.id, subtask.assignee, workspace.id);
+          await workspaceApi.assignSubtask(subtask.id, subtask.assignee, workspace.id);
         }
       }
 
       for (const attachment of task.attachments) {
-        await workspaceApi.restoreTaskAttachment(supabase, workspace.id, task.id, attachment);
+        await workspaceApi.restoreTaskAttachment(workspace.id, task.id, attachment);
       }
 
       notify(`Restored "${task.name}".`, "success");
@@ -1020,11 +994,9 @@ export function Board({
       ),
     );
 
-    workspaceApi
-      .addSubtask(supabase, workspace.id, taskId, subtaskId, title, position)
-      .catch((error) => {
-        reportError(error, "Couldn't add that subtask. Please refresh and try again.");
-      });
+    workspaceApi.addSubtask(workspace.id, taskId, subtaskId, title, position).catch((error) => {
+      reportError(error, "Couldn't add that subtask. Please refresh and try again.");
+    });
   }
 
   function toggleSubtask(taskId: string, subtaskId: string) {
@@ -1045,7 +1017,7 @@ export function Board({
       ),
     );
 
-    workspaceApi.toggleSubtask(supabase, subtaskId, nextDone, workspace.id).catch((error) => {
+    workspaceApi.toggleSubtask(subtaskId, nextDone, workspace.id).catch((error) => {
       reportError(error, "Couldn't save that change. Please refresh and try again.");
     });
   }
@@ -1064,7 +1036,7 @@ export function Board({
       ),
     );
 
-    workspaceApi.assignSubtask(supabase, subtaskId, assignee, workspace.id).catch((error) => {
+    workspaceApi.assignSubtask(subtaskId, assignee, workspace.id).catch((error) => {
       reportError(error, "Couldn't save that change. Please refresh and try again.");
     });
   }
@@ -1078,7 +1050,7 @@ export function Board({
       ),
     );
 
-    workspaceApi.deleteSubtask(supabase, subtaskId, workspace.id).catch((error) => {
+    workspaceApi.deleteSubtask(subtaskId, workspace.id).catch((error) => {
       reportError(error, "Couldn't delete that subtask. Please refresh and try again.");
     });
   }
@@ -1087,12 +1059,7 @@ export function Board({
     setIsUploadingAttachment(true);
 
     try {
-      const attachment = await workspaceApi.uploadTaskAttachment(
-        supabase,
-        workspace.id,
-        taskId,
-        file,
-      );
+      const attachment = await workspaceApi.uploadTaskAttachment(workspace.id, taskId, file);
 
       setTasks((current) =>
         current.map((task) =>
@@ -1112,7 +1079,7 @@ export function Board({
 
   async function downloadAttachment(attachment: TaskAttachment) {
     try {
-      const url = await workspaceApi.getAttachmentDownloadUrl(supabase, attachment.storagePath);
+      const url = workspaceApi.getAttachmentDownloadUrl(attachment.id);
       window.open(url, "_blank", "noopener,noreferrer");
     } catch (error) {
       reportError(error, "Couldn't open that file. Please try again.");
@@ -1133,7 +1100,7 @@ export function Board({
     );
 
     workspaceApi
-      .deleteTaskAttachment(supabase, attachmentId, attachment.storagePath, workspace.id)
+      .deleteTaskAttachment(attachmentId, attachment.storagePath, workspace.id)
       .catch((error) => {
         reportError(error, "Couldn't delete that file. Please refresh and try again.");
       });
@@ -1145,7 +1112,7 @@ export function Board({
     );
 
     if (!name.trim()) return;
-    workspaceApi.renameColumn(supabase, columnId, name, workspace.id).catch((error) => {
+    workspaceApi.renameColumn(columnId, name, workspace.id).catch((error) => {
       reportError(error, "Couldn't rename that stage. Please refresh and try again.");
     });
   }
@@ -1156,7 +1123,7 @@ export function Board({
     );
 
     workspaceApi
-      .toggleColumnComplete(supabase, columnId, countsAsComplete, workspace.id)
+      .toggleColumnComplete(columnId, countsAsComplete, workspace.id)
       .catch((error) => {
         reportError(error, "Couldn't save that change. Please refresh and try again.");
       });
@@ -1173,7 +1140,7 @@ export function Board({
       const next = [...current];
       [next[index], next[targetIndex]] = [next[targetIndex], next[index]];
 
-      workspaceApi.reorderColumns(supabase, next, workspace.id).catch((error) => {
+      workspaceApi.reorderColumns(next, workspace.id).catch((error) => {
         reportError(error, "Couldn't save the new column order. Please refresh.");
       });
 
@@ -1189,7 +1156,7 @@ export function Board({
     setColumns((current) => current.filter((column) => column.id !== columnId));
 
     workspaceApi
-      .deleteColumn(supabase, columnId, workspace.id)
+      .deleteColumn(columnId, workspace.id)
       .then(() => logActivity("column", `deleted column "${columnName}"`))
       .catch((error) => {
         reportError(error, "Couldn't delete that column. Please refresh and try again.");
@@ -1203,7 +1170,7 @@ export function Board({
     setColumns((current) => [...current, { id: columnId, name, countsAsComplete: false }]);
 
     workspaceApi
-      .addColumn(supabase, workspace.id, columnId, name, position)
+      .addColumn(workspace.id, columnId, name, position)
       .then(() => logActivity("column", `added column "${name}"`))
       .catch((error) => {
         reportError(error, "Couldn't add that column. Please refresh and try again.");
@@ -1218,7 +1185,7 @@ export function Board({
     setMembers((current) => current.filter((member) => member.id !== memberId));
 
     workspaceApi
-      .removeMember(supabase, memberId, workspace.id)
+      .removeMember(memberId, workspace.id)
       .then(() => logActivity("member", `removed ${memberName} from the team`))
       .catch((error) => {
         reportError(error, "Couldn't remove that member. Please refresh and try again.");
@@ -1226,9 +1193,9 @@ export function Board({
   }
 
   async function inviteMember(email: string, name: string) {
-    const token = await workspaceApi.createInvite(supabase, email, name);
+    const token = await workspaceApi.createInvite(email, name);
     try {
-      const nextMembers = await workspaceApi.getWorkspaceMembers(supabase, workspace.id);
+      const nextMembers = await workspaceApi.getWorkspaceMembers(workspace.id);
       setMembers(nextMembers);
     } catch (error) {
       console.warn("Couldn't refresh the roster after inviting:", error);
@@ -1285,7 +1252,7 @@ export function Board({
       closeProjectFormModal();
 
       try {
-        await workspaceApi.updateProject(supabase, targetId, cleanFields, workspace.id);
+        await workspaceApi.updateProject(targetId, cleanFields, workspace.id);
         logActivity("project", `updated project "${cleanFields.name}"`);
       } catch (error) {
         reportError(error, "Couldn't save your changes. Please refresh and try again.");
@@ -1303,7 +1270,7 @@ export function Board({
     closeProjectFormModal();
 
     try {
-      await workspaceApi.createProject(supabase, workspace.id, newProject);
+      await workspaceApi.createProject(workspace.id, newProject);
       logActivity("project", `created project "${newProject.name}"`);
       notify(`Created project "${newProject.name}".`, "success");
     } catch (error) {
@@ -1333,7 +1300,7 @@ export function Board({
     }
 
     workspaceApi
-      .deleteProject(supabase, projectId, workspace.id)
+      .deleteProject(projectId, workspace.id)
       .then(() => logActivity("project", `deleted project "${projectName}"`))
       .catch((error) => {
         reportError(error, "Couldn't delete that project. Please refresh and try again.");
@@ -1407,7 +1374,7 @@ export function Board({
       closeResourceFormModal();
 
       try {
-        await workspaceApi.updateWorkspaceResource(supabase, targetId, cleanFields, workspace.id);
+        await workspaceApi.updateWorkspaceResource(targetId, cleanFields, workspace.id);
         logActivity("resource", `updated subscription "${cleanFields.name}"`);
       } catch (error) {
         reportError(error, "Couldn't save your changes. Please refresh and try again.");
@@ -1425,7 +1392,7 @@ export function Board({
     closeResourceFormModal();
 
     try {
-      await workspaceApi.createWorkspaceResource(supabase, workspace.id, newResource);
+      await workspaceApi.createWorkspaceResource(workspace.id, newResource);
       logActivity("resource", `added subscription "${newResource.name}"`);
       notify(`Added "${newResource.name}" to subscriptions.`, "success");
     } catch (error) {
@@ -1444,7 +1411,7 @@ export function Board({
     setWorkspaceResources((current) => current.filter((resource) => resource.id !== resourceId));
 
     workspaceApi
-      .deleteWorkspaceResource(supabase, resourceId, workspace.id)
+      .deleteWorkspaceResource(resourceId, workspace.id)
       .then(() => logActivity("resource", `deleted subscription "${resourceName}"`))
       .catch((error) => {
         reportError(error, "Couldn't delete that subscription. Please refresh and try again.");
@@ -1452,7 +1419,7 @@ export function Board({
   }
 
   async function handleSignOut() {
-    await supabase.auth.signOut();
+    await authClient.signOut();
     router.push("/login");
     router.refresh();
   }
@@ -1465,7 +1432,7 @@ export function Board({
     setWorkspaceName(name);
 
     try {
-      await workspaceApi.updateWorkspaceName(supabase, workspace.id, name);
+      await workspaceApi.updateWorkspaceName(workspace.id, name);
       logActivity("workspace", `renamed the workspace from "${previousName}" to "${name}"`);
       notify(`Workspace renamed to "${name}".`, "success");
     } catch (error) {
@@ -1546,14 +1513,14 @@ export function Board({
 
     try {
       await Promise.all(
-        tasksToRemove.map((task) => workspaceApi.deleteTask(supabase, task.id, workspace.id)),
+        tasksToRemove.map((task) => workspaceApi.deleteTask(task.id, workspace.id)),
       );
       if (attachmentsToRemove.length > 0) {
-        await workspaceApi.removeAttachmentObjects(supabase, attachmentsToRemove);
+        await workspaceApi.removeAttachmentObjects(attachmentsToRemove, workspace.id);
       }
 
       for (const task of importedTasks) {
-        await workspaceApi.createTask(supabase, workspace.id, {
+        await workspaceApi.createTask(workspace.id, {
           id: task.id,
           name: task.name,
           client: task.client,
@@ -1567,19 +1534,12 @@ export function Board({
         });
         for (let i = 0; i < task.subtasks.length; i += 1) {
           const subtask = task.subtasks[i];
-          await workspaceApi.addSubtask(
-            supabase,
-            workspace.id,
-            task.id,
-            subtask.id,
-            subtask.title,
-            i,
-          );
+          await workspaceApi.addSubtask(workspace.id, task.id, subtask.id, subtask.title, i);
           if (subtask.done) {
-            await workspaceApi.toggleSubtask(supabase, subtask.id, true, workspace.id);
+            await workspaceApi.toggleSubtask(subtask.id, true, workspace.id);
           }
           if (subtask.assignee) {
-            await workspaceApi.assignSubtask(supabase, subtask.id, subtask.assignee, workspace.id);
+            await workspaceApi.assignSubtask(subtask.id, subtask.assignee, workspace.id);
           }
         }
       }
@@ -1711,7 +1671,6 @@ export function Board({
 
       <ProjectDetailModal
         project={viewingProject}
-        supabase={supabase}
         workspaceId={workspace.id}
         taskCount={viewingProject ? (projectTaskCounts[viewingProject.id] ?? 0) : 0}
         resourceTotal={viewingProject ? (resourceTotals[viewingProject.id] ?? 0) : 0}

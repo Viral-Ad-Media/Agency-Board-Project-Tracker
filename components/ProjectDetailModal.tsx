@@ -1,4 +1,3 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
 import { Copy, LayoutGrid, Pencil, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { DetailItem } from "./DetailItem";
@@ -18,7 +17,6 @@ import type { ProjectDetail } from "../lib/workspace";
 
 type ProjectDetailModalProps = {
   project: Project | null;
-  supabase: SupabaseClient;
   workspaceId: string;
   taskCount: number;
   resourceTotal: number;
@@ -33,7 +31,6 @@ type ProjectDetailModalProps = {
 
 export function ProjectDetailModal({
   project,
-  supabase,
   workspaceId,
   taskCount,
   resourceTotal,
@@ -63,7 +60,7 @@ export function ProjectDetailModal({
     setDetail(null);
 
     workspaceApi
-      .getProjectDetail(supabase, projectId, workspaceId)
+      .getProjectDetail(projectId, workspaceId)
       .then((data) => {
         if (!cancelled) {
           setDetail(data);
@@ -78,7 +75,7 @@ export function ProjectDetailModal({
     return () => {
       cancelled = true;
     };
-  }, [projectId, supabase, workspaceId, onResourceTotalChange, onNotify]);
+  }, [projectId, workspaceId, onResourceTotalChange, onNotify]);
 
   if (!project) {
     return null;
@@ -99,7 +96,7 @@ export function ProjectDetailModal({
     );
 
     workspaceApi
-      .addProjectFeature(supabase, workspaceId, project.id, id, title, position)
+      .addProjectFeature(workspaceId, project.id, id, title, position)
       .catch((error) => reportError(error, "Couldn't add that feature. Please try again."));
   }
 
@@ -118,7 +115,7 @@ export function ProjectDetailModal({
     });
 
     workspaceApi
-      .toggleProjectFeature(supabase, featureId, nextDone, workspaceId)
+      .toggleProjectFeature(featureId, nextDone, workspaceId)
       .catch((error) => reportError(error, "Couldn't save that change. Please try again."));
   }
 
@@ -128,7 +125,7 @@ export function ProjectDetailModal({
     );
 
     workspaceApi
-      .deleteProjectFeature(supabase, featureId, workspaceId)
+      .deleteProjectFeature(featureId, workspaceId)
       .catch((error) => reportError(error, "Couldn't delete that feature. Please try again."));
   }
 
@@ -144,7 +141,7 @@ export function ProjectDetailModal({
     );
 
     workspaceApi
-      .addProjectRequirement(supabase, workspaceId, project.id, id, title, position)
+      .addProjectRequirement(workspaceId, project.id, id, title, position)
       .catch((error) => reportError(error, "Couldn't add that requirement. Please try again."));
   }
 
@@ -163,7 +160,7 @@ export function ProjectDetailModal({
     });
 
     workspaceApi
-      .toggleProjectRequirement(supabase, requirementId, nextDone, workspaceId)
+      .toggleProjectRequirement(requirementId, nextDone, workspaceId)
       .catch((error) => reportError(error, "Couldn't save that change. Please try again."));
   }
 
@@ -175,7 +172,7 @@ export function ProjectDetailModal({
     );
 
     workspaceApi
-      .deleteProjectRequirement(supabase, requirementId, workspaceId)
+      .deleteProjectRequirement(requirementId, workspaceId)
       .catch((error) => reportError(error, "Couldn't delete that requirement. Please try again."));
   }
 
@@ -199,7 +196,7 @@ export function ProjectDetailModal({
     setResourceNotes("");
 
     workspaceApi
-      .addProjectResource(supabase, workspaceId, project.id, id, name, cost, notes, position)
+      .addProjectResource(workspaceId, project.id, id, name, cost, notes, position)
       .catch((error) => reportError(error, "Couldn't add that resource. Please try again."));
   }
 
@@ -214,7 +211,7 @@ export function ProjectDetailModal({
     onResourceTotalChange(project.id, computeProjectCost(nextResources));
 
     workspaceApi
-      .updateProjectResource(supabase, resourceId, normalized, workspaceId)
+      .updateProjectResource(resourceId, normalized, workspaceId)
       .catch((error) => reportError(error, "Couldn't save that change. Please try again."));
   }
 
@@ -225,7 +222,7 @@ export function ProjectDetailModal({
     onResourceTotalChange(project.id, computeProjectCost(nextResources));
 
     workspaceApi
-      .deleteProjectResource(supabase, resourceId, workspaceId)
+      .deleteProjectResource(resourceId, workspaceId)
       .catch((error) => reportError(error, "Couldn't delete that resource. Please try again."));
   }
 
@@ -241,12 +238,11 @@ export function ProjectDetailModal({
     };
 
     try {
-      await workspaceApi.createProject(supabase, workspaceId, newProject);
+      await workspaceApi.createProject(workspaceId, newProject);
 
       const features = detail?.features ?? [];
       for (let i = 0; i < features.length; i += 1) {
         await workspaceApi.addProjectFeature(
-          supabase,
           workspaceId,
           newProject.id,
           generateUuid(),
@@ -258,7 +254,6 @@ export function ProjectDetailModal({
       const requirements = detail?.requirements ?? [];
       for (let i = 0; i < requirements.length; i += 1) {
         await workspaceApi.addProjectRequirement(
-          supabase,
           workspaceId,
           newProject.id,
           generateUuid(),
@@ -271,7 +266,6 @@ export function ProjectDetailModal({
       for (let i = 0; i < resources.length; i += 1) {
         const resource = resources[i];
         await workspaceApi.addProjectResource(
-          supabase,
           workspaceId,
           newProject.id,
           generateUuid(),
