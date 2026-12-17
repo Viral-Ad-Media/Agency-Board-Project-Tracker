@@ -32,8 +32,12 @@ export function proxy(request: NextRequest) {
   return NextResponse.next();
 }
 
+// /api/* is excluded: those routes are public here and do their own session
+// checks, and running them through the proxy would buffer request bodies at the
+// 10MB proxyClientMaxBodySize default, truncating attachment uploads near the
+// 10 MB limit and holding SSE streams open in the proxy layer.
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|icon|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)",
+    "/((?!api/|_next/static|_next/image|favicon.ico|icon|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)",
   ],
 };
