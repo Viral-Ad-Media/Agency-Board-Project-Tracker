@@ -1,7 +1,16 @@
 import { getSessionCookie } from "better-auth/cookies";
 import { NextResponse, type NextRequest } from "next/server";
 
-const PUBLIC_PATHS = ["/login", "/signup", "/invite", "/features", "/pricing", "/api"];
+const PUBLIC_PATHS = [
+  "/login",
+  "/signup",
+  "/forgot-password",
+  "/reset-password",
+  "/invite",
+  "/features",
+  "/pricing",
+  "/api",
+];
 
 // "/" is public too: logged-out visitors get the marketing landing page, and
 // app/page.tsx renders the board instead once there is a verified session.

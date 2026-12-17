@@ -1,6 +1,7 @@
 "use client";
 
 import { ArrowRight, Eye, EyeOff } from "lucide-react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { authClient } from "../../lib/auth-client";
@@ -82,6 +83,10 @@ export function LoginForm() {
           </button>
         </span>
       </label>
+
+      <Link className="auth-forgot" href="/forgot-password">
+        Forgot password?
+      </Link>
 
       {error ? (
         <p className="auth-error" role="alert">

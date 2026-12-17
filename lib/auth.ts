@@ -3,6 +3,9 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { nextCookies } from "better-auth/next-js";
 import { headers } from "next/headers";
 import { authSchema, getDb, isDatabaseConfigured } from "./db";
+import { passwordResetEmail, sendEmail } from "./email";
+
+const RESET_PASSWORD_TOKEN_TTL_SECONDS = 60 * 60;
 
 function resolveBaseUrl(): string {
   const raw =
@@ -41,6 +44,27 @@ function createAuthInstance() {
       enabled: true,
       minPasswordLength: 8,
       autoSignIn: true,
+      resetPasswordTokenExpiresIn: RESET_PASSWORD_TOKEN_TTL_SECONDS,
+      // A reset signs the account out everywhere, including whoever knew the
+      // old password.
+      revokeSessionsOnPasswordReset: true,
+      sendResetPassword: async ({ user, url }) => {
+        // Deliberately not awaited. Better Auth awaits this callback, so waiting
+        // on the email API would make known addresses answer slower than unknown
+        // ones, and a delivery failure would surface as an error only for real
+        // accounts. Either would reveal who has an account. Failures are logged
+        // for the operator instead.
+        void sendEmail({
+          to: user.email,
+          ...passwordResetEmail({
+            name: user.name,
+            url,
+            expiresInMinutes: RESET_PASSWORD_TOKEN_TTL_SECONDS / 60,
+          }),
+        }).catch((error: unknown) => {
+          console.error("Password reset email failed:", error);
+        });
+      },
     },
     session: {
       expiresIn: 60 * 60 * 24 * 7,
