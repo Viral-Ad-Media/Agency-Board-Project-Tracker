@@ -168,6 +168,11 @@ export function AppHeader({
               type="button"
               data-tour-id="team-btn"
               onClick={onManageTeam}
+              aria-label={
+                typeof memberCount === "number" && memberCount > 0
+                  ? `Team, ${memberCount} ${memberCount === 1 ? "member" : "members"}`
+                  : "Team"
+              }
             >
               <Users size={13.5} aria-hidden="true" />
               <span className="header-action-label">Team</span>
@@ -183,6 +188,7 @@ export function AppHeader({
               type="button"
               data-tour-id="columns-btn"
               onClick={onManageColumns}
+              aria-label="Stages"
             >
               <Columns3 size={13.5} aria-hidden="true" />
               <span className="header-action-label">Stages</span>

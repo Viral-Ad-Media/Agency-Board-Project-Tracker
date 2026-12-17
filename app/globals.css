@@ -67,6 +67,8 @@
 html {
   height: 100%;
   color-scheme: dark;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 body {
@@ -1455,6 +1457,8 @@ textarea:focus-visible,
   border-radius: var(--radius-xl);
   box-shadow: var(--shadow-modal);
   max-height: 90vh;
+  /* dvh tracks collapsing mobile toolbars so the footer is never clipped */
+  max-height: calc(100dvh - 40px);
   max-width: 500px;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -1507,6 +1511,7 @@ textarea:focus-visible,
   font-size: 20px;
   font-weight: 800;
   line-height: 1.25;
+  overflow-wrap: anywhere;
 }
 
 .modal-subtitle {
@@ -1984,6 +1989,12 @@ textarea:focus-visible,
 .subtask-add-form {
   display: flex;
   gap: 8px;
+}
+
+.subtask-add-form .form-input,
+.settings-add .form-input {
+  flex: 1 1 160px;
+  min-width: 0;
 }
 
 .subtask-add-btn {
@@ -2587,40 +2598,38 @@ textarea:focus-visible,
   box-shadow: var(--shadow-popover);
   color: var(--text-primary);
   content: attr(data-tooltip);
+  /* Hidden tooltips must leave the layout entirely: an invisible one hanging off
+     a button near the right edge still widens the page and causes horizontal
+     scrolling on phones (iOS ignores overflow-x on body). */
+  display: none;
   font-size: 11.5px;
   font-weight: 500;
   left: 50%;
-  opacity: 0;
   padding: 5px 9px;
   pointer-events: none;
   position: absolute;
-  transition:
-    opacity var(--transition-fast),
-    transform var(--transition-fast);
+  transform: translate(-50%, 0);
   white-space: nowrap;
   z-index: 600;
 }
 
 .tooltip-top::after {
   bottom: calc(100% + 8px);
-  transform: translate(-50%, 4px);
 }
 
 .tooltip-bottom::after {
   top: calc(100% + 8px);
-  transform: translate(-50%, -4px);
 }
 
 @media (hover: hover) {
   .tooltip-wrap:hover::after {
-    opacity: 1;
-    transform: translate(-50%, 0);
+    display: block;
   }
 }
 
-.tooltip-wrap:focus-within::after {
-  opacity: 1;
-  transform: translate(-50%, 0);
+/* Keyboard focus only: a tap or click must not leave a tooltip stuck open. */
+.tooltip-wrap:has(:focus-visible)::after {
+  display: block;
 }
 
 /* Product Tour */
@@ -4195,6 +4204,26 @@ textarea:focus-visible,
   .header-action-label,
   .summary-progress {
     display: none;
+  }
+
+  /* 16px prevents iOS Safari from zooming the page when a field is focused */
+  .filter-input,
+  .filter-select,
+  .form-input,
+  .form-select,
+  .form-textarea,
+  .subtask-assignee-select,
+  .col-badge-select {
+    font-size: 16px;
+  }
+
+  .modal-overlay {
+    padding: 12px;
+  }
+
+  .modal {
+    max-height: calc(100dvh - 24px);
+    padding: 20px;
   }
 
   .filter-search,
