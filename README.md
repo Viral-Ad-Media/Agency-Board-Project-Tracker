@@ -49,7 +49,7 @@ Agency Board Task Tracker is a multi-tenant Next.js SaaS app for managing agency
 
 ## Tech Stack
 
-- Next.js `16.2.6` (App Router + Server Actions + Route Handlers)
+- Next.js `16.5.3` (App Router + Server Actions + Route Handlers)
 - React `19.2.6`
 - TypeScript
 - **Neon Postgres** (`pg`) + **Drizzle ORM** (`drizzle-orm`, `drizzle-kit`)
