@@ -39,14 +39,13 @@ export function ColumnSettingsModal({
   }
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose}>
+    <Modal isOpen={isOpen} onClose={onClose} ariaLabel="Workflow Stages">
       <div className="modal settings-modal">
         <div className="modal-header">
           <div>
-            <h2 className="modal-title">Board Columns</h2>
+            <h2 className="modal-title">Workflow Stages</h2>
             <p className="modal-subtitle">
-              Rename, reorder, or remove workflow columns. Columns with cards can&apos;t be
-              deleted.
+              Rename, reorder, or add columns. Stages containing active cards can&apos;t be deleted.
             </p>
           </div>
           <Tooltip label="Close">
@@ -63,7 +62,7 @@ export function ColumnSettingsModal({
             return (
               <li className="settings-row" key={column.id}>
                 <div className="column-settings-reorder">
-                  <Tooltip label="Move up">
+                  <Tooltip label="Move earlier">
                     <button
                       className="icon-btn"
                       type="button"
@@ -74,7 +73,7 @@ export function ColumnSettingsModal({
                       <ArrowUp size={13} />
                     </button>
                   </Tooltip>
-                  <Tooltip label="Move down">
+                  <Tooltip label="Move later">
                     <button
                       className="icon-btn"
                       type="button"
@@ -90,9 +89,10 @@ export function ColumnSettingsModal({
                 <input
                   className="form-input settings-name"
                   type="text"
+                  maxLength={80}
                   value={column.name}
                   onChange={(event) => onRename(column.id, event.target.value)}
-                  aria-label={`Column name for ${column.name}`}
+                  aria-label={`Stage name for ${column.name}`}
                 />
 
                 <label className="column-settings-complete">
@@ -101,7 +101,7 @@ export function ColumnSettingsModal({
                     checked={column.countsAsComplete}
                     onChange={(event) => onToggleComplete(column.id, event.target.checked)}
                   />
-                  Counts as complete
+                  <span>Shipped</span>
                 </label>
 
                 <span className="settings-count">{count}</span>
@@ -111,7 +111,7 @@ export function ColumnSettingsModal({
                     count > 0
                       ? "Move or delete its cards first"
                       : columns.length <= 1
-                        ? "The board needs at least one column"
+                        ? "Keep at least one column"
                         : `Delete ${column.name}`
                   }
                 >
@@ -134,13 +134,14 @@ export function ColumnSettingsModal({
           <input
             className="form-input"
             type="text"
-            placeholder="New column name..."
+            maxLength={80}
+            placeholder="New stage name (e.g. QA / Client Sign-off)..."
             value={newColumnName}
             onChange={(event) => setNewColumnName(event.target.value)}
           />
           <button className="btn-secondary settings-add-btn" type="submit">
-            <Plus size={14} />
-            Add Column
+            <Plus size={14} aria-hidden="true" />
+            Add Stage
           </button>
         </form>
 

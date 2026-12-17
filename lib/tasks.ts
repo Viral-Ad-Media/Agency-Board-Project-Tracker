@@ -9,10 +9,10 @@ export type TeamMemberDef = {
   name: string;
 };
 
-export const AVATAR_PALETTE = ["#5a5aff", "#b05aff", "#ff6b2b", "#00cc88", "#ffaa00", "#00e5ff"];
+const AVATAR_PALETTE = ["#6366f1", "#a855f7", "#f97316", "#10b981", "#eab308", "#06b6d4"];
 
 export const PRIORITIES = ["High", "Medium", "Low"] as const;
-export const DUE_SOON_WINDOW_DAYS = 3;
+const DUE_SOON_WINDOW_DAYS = 3;
 
 export type Column = string;
 export type Priority = (typeof PRIORITIES)[number];
@@ -36,6 +36,8 @@ export type TaskAttachment = {
 };
 
 export const MAX_ATTACHMENT_SIZE_BYTES = 10 * 1024 * 1024;
+export const MAX_IMPORT_FILE_BYTES = 2 * 1024 * 1024;
+export const MAX_IMPORT_TASKS = 500;
 
 export function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -71,7 +73,7 @@ export type TaskFormState = {
 
 export type InvalidField = keyof TaskFormState;
 
-export const REQUIRED_FIELDS: InvalidField[] = [
+const REQUIRED_FIELDS: InvalidField[] = [
   "name",
   "client",
   "deadline",
@@ -98,11 +100,19 @@ export function getMissingFields(formData: TaskFormState): InvalidField[] {
   });
 }
 
-export function generateId(prefix: string = "t") {
+export function generateUuid(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return `${prefix}_${crypto.randomUUID()}`;
+    return crypto.randomUUID();
   }
-  return `${prefix}_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (char) => {
+    const random = (Math.random() * 16) | 0;
+    const value = char === "x" ? random : (random & 0x3) | 0x8;
+    return value.toString(16);
+  });
+}
+
+export function generateId(prefix: string = "t") {
+  return `${prefix}_${generateUuid()}`;
 }
 
 function isPriority(value: unknown): value is Priority {
@@ -149,7 +159,7 @@ function resolveStages(value: unknown, columns: BoardColumnDef[]): Record<string
   return record;
 }
 
-export function findTeamMember(teamMembers: TeamMemberDef[], memberId: string) {
+function findTeamMember(teamMembers: TeamMemberDef[], memberId: string) {
   return teamMembers.find((member) => member.id === memberId);
 }
 
@@ -189,19 +199,27 @@ function resolveAssignees(
   return Array.from(new Set(resolved));
 }
 
-function resolveSubtasks(value: unknown, teamMembers: TeamMemberDef[]): Subtask[] {
+function resolveSubtasks(
+  value: unknown,
+  teamMembers: TeamMemberDef[],
+  preserveIds: boolean,
+): Subtask[] {
   if (!Array.isArray(value)) return [];
 
   return value
+    .slice(0, 100)
     .map((item): Subtask | null => {
       if (!item || typeof item !== "object") return null;
 
       const source = item as Record<string, unknown>;
-      const title = typeof source.title === "string" ? source.title.trim() : "";
+      const title = typeof source.title === "string" ? source.title.trim().slice(0, 300) : "";
       if (!title) return null;
 
       return {
-        id: typeof source.id === "string" && source.id ? source.id : generateId("subtask"),
+        id:
+          preserveIds && typeof source.id === "string" && source.id
+            ? source.id
+            : generateId("subtask"),
         title,
         done: Boolean(source.done),
         assignee: resolveMemberId(source.assignee, teamMembers) ?? "",
@@ -220,36 +238,47 @@ function resolveProjectId(value: unknown, projects: { id: string; name: string }
   );
 }
 
+function normalizeDateString(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return "";
+  const parsed = new Date(`${trimmed}T00:00:00`);
+  return Number.isNaN(parsed.getTime()) ? "" : trimmed;
+}
+
 export function normalizeTask(
   value: unknown,
   columns: BoardColumnDef[],
   teamMembers: TeamMemberDef[],
   projects: { id: string; name: string }[] = [],
+  options: { preserveIds?: boolean } = {},
 ): Task | null {
   if (!value || typeof value !== "object") return null;
 
   const source = value as Record<string, unknown>;
-  const name = typeof source.name === "string" ? source.name.trim() : "";
-  const client = typeof source.client === "string" ? source.client.trim() : "";
+  const name = typeof source.name === "string" ? source.name.trim().slice(0, 240) : "";
+  const client = typeof source.client === "string" ? source.client.trim().slice(0, 160) : "";
 
   if (!name || !client) return null;
 
   const assignees = resolveAssignees(source, teamMembers);
   const rawSubtasks = Array.isArray(source.subtasks) ? source.subtasks : source.tasks;
+  const preserveIds = Boolean(options.preserveIds);
 
   return {
-    id: typeof source.id === "string" && source.id ? source.id : generateId(),
+    id:
+      preserveIds && typeof source.id === "string" && source.id
+        ? source.id
+        : generateId(),
     name,
     client,
-    desc: typeof source.desc === "string" ? source.desc : "",
+    desc: typeof source.desc === "string" ? source.desc.slice(0, 5000) : "",
     column: resolveColumnId(source.column, columns),
-    assignees: assignees.length > 0 ? assignees : [teamMembers[0]?.id ?? ""],
+    assignees: assignees.length > 0 ? assignees : teamMembers[0] ? [teamMembers[0].id] : [],
     priority: isPriority(source.priority) ? source.priority : "Medium",
-    deadline: typeof source.deadline === "string" ? source.deadline : "",
+    deadline: normalizeDateString(source.deadline),
     stages: resolveStages(source.stages, columns),
-    subtasks: resolveSubtasks(rawSubtasks, teamMembers),
-    // Attachments live in Supabase Storage and can't be reconstructed from JSON,
-    // so imported/duplicated tasks always start with none.
+    subtasks: resolveSubtasks(rawSubtasks, teamMembers, preserveIds),
     attachments: [],
     createdAt: typeof source.createdAt === "number" ? source.createdAt : Date.now(),
     projectId: resolveProjectId(source.projectId, projects),
@@ -257,14 +286,14 @@ export function normalizeTask(
 }
 
 export function formatDate(value: string) {
-  if (!value) return "-";
+  if (!value) return "—";
 
   const [year, month, day] = value.split("-");
   const monthIndex = Number.parseInt(month, 10) - 1;
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
   if (!year || !day || Number.isNaN(monthIndex) || !months[monthIndex]) return value;
-  return `${day} ${months[monthIndex]} ${year}`;
+  return `${Number.parseInt(day, 10)} ${months[monthIndex]} ${year}`;
 }
 
 export function daysUntilDeadline(task: Task): number | null {
@@ -311,7 +340,11 @@ export function syncStagesWithColumn(
 }
 
 export function getInitials(name: string) {
-  return name.slice(0, 2).toUpperCase() || "--";
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  }
+  return (parts[0]?.slice(0, 2) ?? "").toUpperCase() || "--";
 }
 
 export function countCompleteStages(task: Task, columns: BoardColumnDef[]) {
@@ -386,7 +419,7 @@ export type BillingCycle = (typeof BILLING_CYCLES)[number];
 export const RESOURCE_STATUSES = ["active", "trial", "cancelled"] as const;
 export type ResourceStatus = (typeof RESOURCE_STATUSES)[number];
 
-export const RESOURCE_RENEWAL_WINDOW_DAYS = 14;
+const RESOURCE_RENEWAL_WINDOW_DAYS = 14;
 
 export type WorkspaceResource = {
   id: string;

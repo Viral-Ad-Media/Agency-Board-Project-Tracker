@@ -1,88 +1,40 @@
-"use client";
-
+import { LayoutGrid } from "lucide-react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useState, type FormEvent } from "react";
-import { createClient } from "../../lib/supabase/client";
+import { redirect } from "next/navigation";
+import { Suspense } from "react";
+import { getServerSession } from "../../lib/auth";
+import { LoginForm } from "./LoginForm";
 
-function LoginForm() {
-  const router = useRouter();
-  const searchParams = useSearchParams();
-  const next = searchParams.get("next") || "/";
+export const dynamic = "force-dynamic";
 
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
-  const [isSubmitting, setIsSubmitting] = useState(false);
-
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setError("");
-    setIsSubmitting(true);
-
-    const supabase = createClient();
-    const { error: signInError } = await supabase.auth.signInWithPassword({ email, password });
-
-    if (signInError) {
-      setIsSubmitting(false);
-      setError(signInError.message);
-      return;
-    }
-
-    router.push(next);
-    router.refresh();
+export default async function LoginPage() {
+  const session = await getServerSession();
+  if (session?.user) {
+    redirect("/");
   }
 
   return (
-    <form className="form-grid" onSubmit={handleSubmit} noValidate>
-      <label className="form-field">
-        <span className="form-label">Email</span>
-        <input
-          className="form-input"
-          type="email"
-          value={email}
-          onChange={(event) => setEmail(event.target.value)}
-          required
-          autoFocus
-        />
-      </label>
-
-      <label className="form-field">
-        <span className="form-label">Password</span>
-        <input
-          className="form-input"
-          type="password"
-          value={password}
-          onChange={(event) => setPassword(event.target.value)}
-          required
-        />
-      </label>
-
-      {error ? <p className="auth-error">{error}</p> : null}
-
-      <div className="form-actions">
-        <button className="btn-primary" type="submit" disabled={isSubmitting}>
-          {isSubmitting ? "Logging in..." : "Log In"}
-        </button>
-      </div>
-    </form>
-  );
-}
-
-export default function LoginPage() {
-  return (
     <main className="auth-page">
-      <div className="auth-card">
-        <h1 className="auth-title">Welcome back</h1>
-        <p className="auth-subtitle">Log in to your Agency Board workspace.</p>
+      <div className="auth-shell">
+        <Link href="/" className="auth-brand" aria-label="Agency Board home">
+          <span className="brand-mark" aria-hidden="true">
+            <LayoutGrid size={16} strokeWidth={2.4} />
+          </span>
+          <span className="brand-name">Agency Board</span>
+        </Link>
 
-        <Suspense fallback={null}>
-          <LoginForm />
-        </Suspense>
+        <div className="auth-card">
+          <h1 className="auth-title">Welcome back</h1>
+          <p className="auth-subtitle">Sign in to open your agency&apos;s board and projects.</p>
 
-        <p className="auth-switch">
-          Don&apos;t have a workspace yet? <Link href="/signup">Sign up</Link>
-        </p>
+          <Suspense fallback={<div className="auth-loading-skeleton" aria-hidden="true" />}>
+            <LoginForm />
+          </Suspense>
+
+          <p className="auth-switch">
+            New to Agency Board? <Link href="/signup">Create a workspace</Link>
+          </p>
+        </div>
       </div>
     </main>
   );

@@ -1,7 +1,8 @@
-import { X } from "lucide-react";
+import { AlertCircle, X } from "lucide-react";
 import type { FormEvent } from "react";
 import { Modal } from "./Modal";
 import { Tooltip } from "./Tooltip";
+import { sanitizeExternalUrl } from "../lib/security";
 import {
   BILLING_CYCLES,
   RESOURCE_CATEGORIES,
@@ -50,14 +51,18 @@ export function ResourceFormModal({
   onSubmit,
   onFieldChange,
 }: ResourceFormModalProps) {
+  const title = isEditing ? "Edit Subscription" : "Add Subscription";
+  const urlInvalid =
+    Boolean(formData.url.trim()) && sanitizeExternalUrl(formData.url) === null;
+
   return (
-    <Modal isOpen={isOpen} onClose={onClose}>
+    <Modal isOpen={isOpen} onClose={onClose} ariaLabel={title}>
       <div className="modal">
         <div className="modal-header">
           <div>
-            <h2 className="modal-title">{isEditing ? "Edit Subscription" : "Add Subscription"}</h2>
+            <h2 className="modal-title">{title}</h2>
             <p className="modal-subtitle">
-              Track a tool, app, or service the agency pays for and its cost.
+              Track recurring software, infrastructure, and vendor renewals across your studio.
             </p>
           </div>
           <Tooltip label="Close">
@@ -69,13 +74,15 @@ export function ResourceFormModal({
 
         <form className="form-grid" onSubmit={onSubmit} noValidate>
           <label className="form-field">
-            <span className="form-label">Name</span>
+            <span className="form-label">Tool / Service Name *</span>
             <input
               className={`form-input${isInvalid && !formData.name.trim() ? " invalid" : ""}`}
               type="text"
-              placeholder="e.g. Figma"
+              maxLength={160}
+              placeholder="e.g. Figma Organization"
               value={formData.name}
               onChange={(event) => onFieldChange("name", event.target.value)}
+              data-autofocus
               required
             />
           </label>
@@ -114,7 +121,7 @@ export function ResourceFormModal({
 
           <div className="form-row">
             <label className="form-field">
-              <span className="form-label">Cost</span>
+              <span className="form-label">Cost (USD)</span>
               <input
                 className="form-input"
                 type="number"
@@ -171,11 +178,11 @@ export function ResourceFormModal({
           </div>
 
           <label className="form-field">
-            <span className="form-label">Link</span>
+            <span className="form-label">Vendor URL</span>
             <input
-              className="form-input"
-              type="text"
-              placeholder="https://..."
+              className={`form-input${urlInvalid ? " invalid" : ""}`}
+              type="url"
+              placeholder="https://figma.com"
               value={formData.url}
               onChange={(event) => onFieldChange("url", event.target.value)}
             />
@@ -185,17 +192,24 @@ export function ResourceFormModal({
             <span className="form-label">Notes</span>
             <textarea
               className="form-textarea"
-              placeholder="Login details, plan tier, who requested it..."
+              placeholder="Seat count, billing contact, plan tier..."
               value={formData.notes}
               onChange={(event) => onFieldChange("notes", event.target.value)}
             />
           </label>
 
+          {urlInvalid ? (
+            <p className="form-error-banner" role="alert">
+              <AlertCircle size={14} aria-hidden="true" />
+              <span>Enter a valid http:// or https:// website link.</span>
+            </p>
+          ) : null}
+
           <div className="form-actions">
             <button type="button" className="btn-secondary" onClick={onClose}>
               Cancel
             </button>
-            <button type="submit" className="btn-primary">
+            <button type="submit" className="btn-primary" disabled={urlInvalid}>
               {isEditing ? "Save Changes" : "Add Subscription"}
             </button>
           </div>

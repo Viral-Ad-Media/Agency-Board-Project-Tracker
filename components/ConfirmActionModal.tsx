@@ -19,26 +19,29 @@ export function ConfirmActionModal({
   onConfirm,
 }: ConfirmActionModalProps) {
   return (
-    <Modal isOpen={isOpen} onClose={onCancel}>
-      {isOpen ? (
-        <div className="modal confirm-modal">
-          <div className="modal-header confirm-header">
-            <div className="confirm-icon" aria-hidden="true">
-              <Trash2 size={24} />
-            </div>
-            <h2 className="modal-title confirm-title">{title}</h2>
-            <p className="confirm-message">{message}</p>
+    <Modal isOpen={isOpen} onClose={onCancel} ariaLabel={title}>
+      <div className="modal confirm-modal">
+        <div className="modal-header confirm-header">
+          <div className="confirm-icon" aria-hidden="true">
+            <Trash2 size={22} />
           </div>
-          <div className="form-actions confirm-actions">
-            <button className="btn-secondary" type="button" onClick={onCancel}>
-              Cancel
-            </button>
-            <button className="btn-danger" type="button" onClick={onConfirm}>
-              {confirmLabel}
-            </button>
-          </div>
+          <h2 className="modal-title confirm-title">{title}</h2>
+          <p className="confirm-message">{message}</p>
         </div>
-      ) : null}
+        <div className="form-actions confirm-actions">
+          <button
+            className="btn-secondary"
+            type="button"
+            data-autofocus
+            onClick={onCancel}
+          >
+            Cancel
+          </button>
+          <button className="btn-danger" type="button" onClick={onConfirm}>
+            {confirmLabel}
+          </button>
+        </div>
+      </div>
     </Modal>
   );
 }

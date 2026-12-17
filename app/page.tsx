@@ -1,39 +1,36 @@
 import { Board } from "../components/Board";
+import { WorkspaceBootstrapCard } from "../components/WorkspaceBootstrapCard";
 import { MarketingHome } from "../components/marketing/MarketingHome";
-import { createClient } from "../lib/supabase/server";
-import { getBoardData, getCurrentWorkspace } from "../lib/workspace";
+import { getServerSession } from "../lib/auth";
+import { isDatabaseConfigured } from "../lib/db";
+import {
+  getBoardDataForWorkspace,
+  getCurrentWorkspaceForUser,
+} from "../lib/workspace-server";
+
+export const dynamic = "force-dynamic";
 
 export default async function AgencyBoardPage() {
-  if (!process.env.NEXT_PUBLIC_SUPABASE_URL || !process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY) {
+  if (!isDatabaseConfigured()) {
     return <MarketingHome />;
   }
 
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
+  const session = await getServerSession();
+  if (!session?.user) {
     return <MarketingHome />;
   }
 
-  const workspace = await getCurrentWorkspace(supabase);
+  const workspace = await getCurrentWorkspaceForUser({
+    id: session.user.id,
+    email: session.user.email,
+    name: session.user.name,
+  });
 
   if (!workspace) {
-    return (
-      <main className="auth-page">
-        <div className="auth-card">
-          <h1 className="auth-title">No workspace found</h1>
-          <p className="auth-subtitle">
-            Your account isn&apos;t linked to a workspace yet. Try signing out and creating a new
-            workspace, or ask a workspace owner to invite you.
-          </p>
-        </div>
-      </main>
-    );
+    return <WorkspaceBootstrapCard defaultName="" userEmail={session.user.email} />;
   }
 
-  const boardData = await getBoardData(supabase, workspace.id);
+  const boardData = await getBoardDataForWorkspace(workspace.id);
 
   return (
     <Board

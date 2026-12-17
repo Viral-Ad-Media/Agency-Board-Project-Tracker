@@ -8,7 +8,7 @@ const eslintConfig = [
     },
   },
   {
-    ignores: [".npm-cache/**", ".next/**", "node_modules/**"],
+    ignores: [".npm-cache/**", ".next/**", "node_modules/**", "**/._*"],
   },
 ];
 

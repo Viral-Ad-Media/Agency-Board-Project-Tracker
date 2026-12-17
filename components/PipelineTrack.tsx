@@ -9,20 +9,27 @@ type PipelineTrackProps = {
   onToggleStage: (taskId: string, columnId: string) => void;
 };
 
-export function PipelineTrack({ task, columns, isDetail = false, onToggleStage }: PipelineTrackProps) {
+export function PipelineTrack({
+  task,
+  columns,
+  isDetail = false,
+  onToggleStage,
+}: PipelineTrackProps) {
   return (
     <div className={isDetail ? "detail-pipeline-track" : "pipeline-track"}>
       {columns.map((column, index) => {
         const complete = Boolean(task.stages[column.id]);
+        const isCurrent = task.column === column.id;
         const nextColumn = columns[index + 1];
         const connectorComplete = complete && Boolean(nextColumn && task.stages[nextColumn.id]);
 
         return (
           <Fragment key={column.id}>
             <button
-              className={`stage-bubble${complete ? " complete" : ""}`}
+              className={`stage-bubble${complete ? " complete" : ""}${isCurrent ? " current" : ""}`}
               type="button"
-              title={column.name}
+              title={`${column.name} (${complete ? "Complete" : "Incomplete"})`}
+              aria-label={`Mark stage ${column.name} ${complete ? "incomplete" : "complete"}`}
               aria-pressed={complete}
               onClick={(event) => {
                 event.stopPropagation();
@@ -30,9 +37,9 @@ export function PipelineTrack({ task, columns, isDetail = false, onToggleStage }
               }}
             >
               <span className="stage-dot">
-                <Check size={12} aria-hidden="true" />
+                <Check size={isDetail ? 13 : 10} strokeWidth={2.8} aria-hidden="true" />
               </span>
-              <span className="stage-label">{column.name}</span>
+              {isDetail ? <span className="stage-label">{column.name}</span> : null}
             </button>
 
             {index < columns.length - 1 ? (

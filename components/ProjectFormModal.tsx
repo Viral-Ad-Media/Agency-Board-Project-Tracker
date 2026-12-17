@@ -1,4 +1,4 @@
-import { X } from "lucide-react";
+import { AlertCircle, X } from "lucide-react";
 import type { FormEvent } from "react";
 import { Modal } from "./Modal";
 import { Tooltip } from "./Tooltip";
@@ -34,16 +34,18 @@ export function ProjectFormModal({
   onSubmit,
   onFieldChange,
 }: ProjectFormModalProps) {
+  const title = isEditing ? "Edit Project" : "New Project";
+
   return (
-    <Modal isOpen={isOpen} onClose={onClose}>
+    <Modal isOpen={isOpen} onClose={onClose} ariaLabel={title}>
       <div className="modal">
         <div className="modal-header">
           <div>
-            <h2 className="modal-title">{isEditing ? "Edit Project" : "New Project"}</h2>
+            <h2 className="modal-title">{title}</h2>
             <p className="modal-subtitle">
               {isEditing
-                ? "Update the project details below."
-                : "Set up a new project to group tasks under."}
+                ? "Update timeline, client, or engagement status."
+                : "Scope a client engagement to group tasks, requirements, and budget."}
             </p>
           </div>
           <Tooltip label="Close">
@@ -55,37 +57,47 @@ export function ProjectFormModal({
 
         <form className="form-grid" onSubmit={onSubmit} noValidate>
           <label className="form-field">
-            <span className="form-label">Project Name</span>
+            <span className="form-label">Project Name *</span>
             <input
               className={`form-input${isInvalid && !formData.name.trim() ? " invalid" : ""}`}
               type="text"
-              placeholder="e.g. Website Relaunch"
+              maxLength={160}
+              placeholder="e.g. Acme E-Commerce Relaunch"
               value={formData.name}
               onChange={(event) => onFieldChange("name", event.target.value)}
+              data-autofocus
               required
             />
           </label>
 
-          <label className="form-field">
-            <span className="form-label">Client Name</span>
-            <input
-              className="form-input"
-              type="text"
-              placeholder="e.g. Acme Corp"
-              value={formData.client}
-              onChange={(event) => onFieldChange("client", event.target.value)}
-            />
-          </label>
+          <div className="form-row">
+            <label className="form-field">
+              <span className="form-label">Client</span>
+              <input
+                className="form-input"
+                type="text"
+                maxLength={160}
+                placeholder="e.g. Acme Corp"
+                value={formData.client}
+                onChange={(event) => onFieldChange("client", event.target.value)}
+              />
+            </label>
 
-          <label className="form-field">
-            <span className="form-label">Description</span>
-            <textarea
-              className="form-textarea"
-              placeholder="Brief project description..."
-              value={formData.description}
-              onChange={(event) => onFieldChange("description", event.target.value)}
-            />
-          </label>
+            <label className="form-field">
+              <span className="form-label">Status</span>
+              <select
+                className="form-select"
+                value={formData.status}
+                onChange={(event) => onFieldChange("status", event.target.value)}
+              >
+                {PROJECT_STATUSES.map((status) => (
+                  <option value={status} key={status}>
+                    {projectStatusLabel(status)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
 
           <div className="form-row">
             <label className="form-field">
@@ -99,7 +111,7 @@ export function ProjectFormModal({
             </label>
 
             <label className="form-field">
-              <span className="form-label">Target Date</span>
+              <span className="form-label">Target Launch</span>
               <input
                 className="form-input"
                 type="date"
@@ -110,19 +122,21 @@ export function ProjectFormModal({
           </div>
 
           <label className="form-field">
-            <span className="form-label">Status</span>
-            <select
-              className="form-select"
-              value={formData.status}
-              onChange={(event) => onFieldChange("status", event.target.value)}
-            >
-              {PROJECT_STATUSES.map((status) => (
-                <option value={status} key={status}>
-                  {projectStatusLabel(status)}
-                </option>
-              ))}
-            </select>
+            <span className="form-label">Scope Summary</span>
+            <textarea
+              className="form-textarea"
+              placeholder="Deliverables, milestones, key stakeholders..."
+              value={formData.description}
+              onChange={(event) => onFieldChange("description", event.target.value)}
+            />
           </label>
+
+          {isInvalid && !formData.name.trim() ? (
+            <p className="form-error-banner" role="alert">
+              <AlertCircle size={14} aria-hidden="true" />
+              <span>Please enter a project name.</span>
+            </p>
+          ) : null}
 
           <div className="form-actions">
             <button type="button" className="btn-secondary" onClick={onClose}>

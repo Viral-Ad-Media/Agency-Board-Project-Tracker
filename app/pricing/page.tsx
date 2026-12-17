@@ -1,20 +1,35 @@
-import { Check } from "lucide-react";
+import { ArrowRight, Check } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { MarketingShell } from "../../components/marketing/MarketingShell";
 
 export const metadata: Metadata = {
-  title: "Pricing | Agency Board",
-  description: "Agency Board is in early access. There is no billing yet.",
+  title: "Pricing",
+  description: "Agency Board is free during early access — full multi-tenant workspace included.",
 };
 
 const INCLUDED = [
-  "Kanban board with editable columns",
-  "Projects with requirements, features, and costed resources",
-  "Subscription and tool-spend tracking",
-  "Team invites with individual logins",
-  "Activity feed and live sync",
-  "File attachments on tasks",
+  "Unlimited tasks, subtasks, and customizable kanban stages",
+  "Client projects with feature/requirement checklists & costed budgets",
+  "Agency-wide SaaS subscription & renewal burn ledger with CSV export",
+  "Email-verified team invites with individual accounts & live Realtime sync",
+  "Append-only workspace activity feed",
+  "Private task file attachments up to 10 MB per file",
+];
+
+const FAQS = [
+  {
+    q: "Is early access really $0?",
+    a: "Yes. Every feature in Agency Board is unlocked at no charge during early access, and we'll give clear advance notice before introducing paid tiers.",
+  },
+  {
+    q: "Can we export our agency's data anytime?",
+    a: "Yes — export your task board to JSON or download your subscriptions ledger as a spreadsheet-ready CSV in one click.",
+  },
+  {
+    q: "How is client data isolated between agencies?",
+    a: "Every table and private attachment bucket enforces Postgres Row Level Security keyed to your workspace ID.",
+  },
 ];
 
 export default function PricingPage() {
@@ -23,19 +38,24 @@ export default function PricingPage() {
       <section className="mk-hero mk-hero-compact">
         <div className="mk-container">
           <p className="mk-eyebrow">Pricing</p>
-          <h1 className="mk-h1">Early access</h1>
+          <h1 className="mk-h1">Free during early access</h1>
           <p className="mk-lede mk-lede-lg">
-            Agency Board doesn&apos;t charge anything yet. Paid plans haven&apos;t been announced,
-            and we&apos;ll tell you before anything changes.
+            Spin up your studio workspace with every feature unlocked — no credit card required, and
+            ample notice before paid plans launch.
           </p>
         </div>
       </section>
 
-      <section className="mk-section">
+      <section className="mk-section" style={{ paddingTop: 24 }}>
         <div className="mk-container mk-pricing-wrap">
           <article className="mk-card mk-pricing-card">
-            <h2 className="mk-h3">Everything, for now</h2>
-            <p className="mk-pricing-note">No billing during early access.</p>
+            <div className="mk-pricing-header">
+              <div>
+                <h2 className="mk-h3">Early Access Workspace</h2>
+                <p className="mk-pricing-note">Full platform · No seat limits</p>
+              </div>
+              <div className="mk-price-tag">$0</div>
+            </div>
             <ul className="mk-checklist">
               {INCLUDED.map((item) => (
                 <li key={item}>
@@ -46,8 +66,18 @@ export default function PricingPage() {
             </ul>
             <Link href="/signup" className="mk-btn mk-btn-primary mk-btn-block">
               Create your workspace
+              <ArrowRight size={14} aria-hidden="true" />
             </Link>
           </article>
+        </div>
+
+        <div className="mk-container mk-faq-grid">
+          {FAQS.map((faq) => (
+            <article className="mk-faq-item" key={faq.q}>
+              <h3 className="mk-h3">{faq.q}</h3>
+              <p>{faq.a}</p>
+            </article>
+          ))}
         </div>
       </section>
     </MarketingShell>

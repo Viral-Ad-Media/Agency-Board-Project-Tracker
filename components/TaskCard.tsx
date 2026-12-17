@@ -1,4 +1,4 @@
-import { Calendar, FolderKanban } from "lucide-react";
+import { Calendar, CheckSquare, FolderKanban, Paperclip } from "lucide-react";
 import { memo, type DragEvent } from "react";
 import { PipelineTrack } from "./PipelineTrack";
 import {
@@ -10,6 +10,7 @@ import {
   getInitials,
   getMemberName,
   getProjectName,
+  isColumnComplete,
   isDueSoon,
   isOverdue,
   priorityClass,
@@ -21,10 +22,24 @@ import {
 
 const MAX_AVATAR_STACK = 3;
 
-function dueSoonLabel(daysLeft: number | null) {
-  if (daysLeft === 0) return "DUE TODAY";
-  if (daysLeft === 1) return "DUE TOMORROW";
-  return `DUE IN ${daysLeft} DAYS`;
+function formatDeadlinePill(task: Task, overdue: boolean, dueSoon: boolean): string {
+  if (!task.deadline) return "No due date";
+  const days = daysUntilDeadline(task);
+  if (overdue && days !== null) {
+    const absDays = Math.abs(days);
+    return absDays === 1 ? "1d overdue" : `${absDays}d overdue`;
+  }
+  if (dueSoon && days !== null) {
+    if (days === 0) return "Due today";
+    if (days === 1) return "Tomorrow";
+    return `In ${days}d`;
+  }
+  const formatted = formatDate(task.deadline);
+  // Drop current year for compact card legibility
+  const currentYear = String(new Date().getFullYear());
+  return formatted.endsWith(` ${currentYear}`)
+    ? formatted.slice(0, -(currentYear.length + 1))
+    : formatted;
 }
 
 type TaskCardProps = {
@@ -52,94 +67,104 @@ export const TaskCard = memo(function TaskCard({
 }: TaskCardProps) {
   const overdue = isOverdue(task, columns);
   const dueSoon = !overdue && isDueSoon(task, columns);
-  const doneCount = countCompleteStages(task, columns);
+  const completed = isColumnComplete(columns, task.column);
+  const doneStages = countCompleteStages(task, columns);
+  const doneSubtasks = countCompleteSubtasks(task);
   const projectName = task.projectId ? getProjectName(projects, task.projectId) : "";
   const visibleAssignees = task.assignees.slice(0, MAX_AVATAR_STACK);
   const overflowCount = task.assignees.length - visibleAssignees.length;
-  const primaryName = task.assignees[0]
-    ? getMemberName(teamMembers, task.assignees[0])
-    : "Unassigned";
-  const assigneeSummary =
-    task.assignees.length <= 1 ? primaryName : `${primaryName} +${task.assignees.length - 1}`;
 
   return (
     <div
-      className={`card${overdue ? " overdue" : ""}${isDragging ? " dragging" : ""}`}
+      className={`card${overdue ? " overdue" : ""}${completed ? " card-completed" : ""}${isDragging ? " dragging" : ""}`}
       data-id={task.id}
       draggable
       onDragStart={(event) => onDragStart(event, task.id)}
       onDragEnd={onDragEnd}
     >
       <button className="card-body" type="button" onClick={() => onOpenDetail(task.id)}>
-        <span className="card-top">
-          <span className="card-name">{task.name}</span>
+        <span className="card-eyebrow-row">
+          <span className="card-client">{task.client}</span>
           <span className={`priority-badge ${priorityClass(task.priority)}`}>
+            <span className="priority-dot" aria-hidden="true" />
             {task.priority}
           </span>
         </span>
 
-        <span className="card-client">
-          Client: <span>{task.client}</span>
-        </span>
+        <span className="card-name">{task.name}</span>
 
         {projectName ? (
           <span className="card-project-chip">
             <FolderKanban size={11} aria-hidden="true" />
-            {projectName}
+            <span>{projectName}</span>
           </span>
         ) : null}
 
         <span className="card-meta">
           <span className="card-assignee">
-            <span className="assignee-avatar-stack">
-              {visibleAssignees.map((memberId) => {
-                const memberName = getMemberName(teamMembers, memberId);
-                return (
-                  <span
-                    key={memberId}
-                    className="assignee-avatar"
-                    style={{ background: getAvatarColor(teamMembers, memberId) }}
-                    title={memberName}
-                  >
-                    {getInitials(memberName)}
-                  </span>
-                );
-              })}
-              {overflowCount > 0 ? (
-                <span className="assignee-avatar assignee-avatar-overflow">+{overflowCount}</span>
-              ) : null}
-            </span>
-            <span>{assigneeSummary}</span>
+            {visibleAssignees.length > 0 ? (
+              <span className="assignee-avatar-stack">
+                {visibleAssignees.map((memberId) => {
+                  const memberName = getMemberName(teamMembers, memberId);
+                  return (
+                    <span
+                      key={memberId}
+                      className="assignee-avatar"
+                      style={{ background: getAvatarColor(teamMembers, memberId) }}
+                      title={memberName}
+                    >
+                      {getInitials(memberName)}
+                    </span>
+                  );
+                })}
+                {overflowCount > 0 ? (
+                  <span className="assignee-avatar assignee-avatar-overflow">+{overflowCount}</span>
+                ) : null}
+              </span>
+            ) : (
+              <span className="card-unassigned">Unassigned</span>
+            )}
           </span>
-          <span
-            className={`card-deadline${overdue ? " overdue-text" : ""}${dueSoon ? " due-soon-text" : ""}`}
-          >
-            <Calendar size={11} aria-hidden="true" />
-            {formatDate(task.deadline)}
+
+          <span className="card-signals">
+            {task.attachments.length > 0 ? (
+              <span
+                className="card-signal-chip"
+                title={`${task.attachments.length} attachment${task.attachments.length === 1 ? "" : "s"}`}
+              >
+                <Paperclip size={11} aria-hidden="true" />
+                {task.attachments.length}
+              </span>
+            ) : null}
+
+            {task.subtasks.length > 0 ? (
+              <span
+                className={`card-signal-chip${doneSubtasks === task.subtasks.length ? " all-done" : ""}`}
+                title={`${doneSubtasks} of ${task.subtasks.length} subtasks complete`}
+              >
+                <CheckSquare size={11} aria-hidden="true" />
+                {doneSubtasks}/{task.subtasks.length}
+              </span>
+            ) : null}
+
+            {task.deadline ? (
+              <span
+                className={`card-deadline${overdue ? " overdue-text" : ""}${dueSoon ? " due-soon-text" : ""}`}
+              >
+                <Calendar size={11} aria-hidden="true" />
+                {formatDeadlinePill(task, overdue, dueSoon)}
+              </span>
+            ) : null}
           </span>
         </span>
-
-        {overdue ? (
-          <span className="overdue-row">
-            <span className="overdue-flag">OVERDUE</span>
-          </span>
-        ) : dueSoon ? (
-          <span className="overdue-row">
-            <span className="due-soon-flag">{dueSoonLabel(daysUntilDeadline(task))}</span>
-          </span>
-        ) : null}
       </button>
 
       <div className="pipeline-section">
-        <div className="pipeline-summary">
-          <strong>{doneCount}</strong> of {columns.length} stages complete
-          {task.subtasks.length > 0 ? (
-            <>
-              {" "}
-              &middot; <strong>{countCompleteSubtasks(task)}</strong> of {task.subtasks.length}{" "}
-              subtasks
-            </>
-          ) : null}
+        <div className="pipeline-header-row">
+          <span className="pipeline-summary">Stages</span>
+          <span className="pipeline-fraction">
+            {doneStages}/{columns.length}
+          </span>
         </div>
         <PipelineTrack task={task} columns={columns} onToggleStage={onToggleStage} />
       </div>

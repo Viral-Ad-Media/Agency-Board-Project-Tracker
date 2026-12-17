@@ -1,15 +1,30 @@
-import { ArrowDown, ArrowUp, Download, ExternalLink, Pencil, Plus, Trash2 } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  CreditCard,
+  Download,
+  ExternalLink,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+} from "lucide-react";
 import { useMemo, useState } from "react";
 import { Tooltip } from "./Tooltip";
+import { escapeCsvCell, sanitizeExternalUrl } from "../lib/security";
 import {
+  RESOURCE_CATEGORIES,
   billingCycleLabel,
   computeMonthlySpend,
   formatDate,
+  getAvatarColor,
+  getInitials,
   getMemberName,
   isRenewalDueSoon,
   normalizedMonthlyCost,
   resourceCategoryLabel,
   resourceStatusLabel,
+  type ResourceCategory,
   type TeamMemberDef,
   type WorkspaceResource,
 } from "../lib/tasks";
@@ -23,13 +38,7 @@ type SubscriptionsViewProps = {
 };
 
 type SortKey = "name" | "category" | "cost" | "status" | "renewalDate";
-
-function toCsvValue(value: string) {
-  if (/[",\n]/.test(value)) {
-    return `"${value.replace(/"/g, '""')}"`;
-  }
-  return value;
-}
+type StatusFilter = "all" | "active" | "trial" | "due_soon" | "cancelled";
 
 type SortHeaderProps = {
   sortKeyValue: SortKey;
@@ -42,7 +51,11 @@ type SortHeaderProps = {
 function SortHeader({ sortKeyValue, label, activeKey, activeDir, onSort }: SortHeaderProps) {
   const isActive = activeKey === sortKeyValue;
   return (
-    <th>
+    <th
+      aria-sort={
+        isActive ? (activeDir === "asc" ? "ascending" : "descending") : "none"
+      }
+    >
       <button
         className={`resource-sort-btn${isActive ? " active" : ""}`}
         type="button"
@@ -68,15 +81,39 @@ export function SubscriptionsView({
   onEditResource,
   onDeleteResource,
 }: SubscriptionsViewProps) {
-  const [sortKey, setSortKey] = useState<SortKey>("name");
-  const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
+  const [sortKey, setSortKey] = useState<SortKey>("cost");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+  const [search, setSearch] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState<"" | ResourceCategory>("");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
 
   const monthlySpend = computeMonthlySpend(resources);
   const activeCount = resources.filter((resource) => resource.status !== "cancelled").length;
   const dueSoonCount = resources.filter(isRenewalDueSoon).length;
 
-  const sortedResources = useMemo(() => {
-    const sorted = [...resources].sort((a, b) => {
+  const filteredAndSorted = useMemo(() => {
+    const query = search.trim().toLowerCase();
+
+    const filtered = resources.filter((resource) => {
+      if (categoryFilter && resource.category !== categoryFilter) return false;
+      if (statusFilter === "due_soon" && !isRenewalDueSoon(resource)) return false;
+      if (
+        statusFilter !== "all" &&
+        statusFilter !== "due_soon" &&
+        resource.status !== statusFilter
+      ) {
+        return false;
+      }
+      if (!query) return true;
+      const ownerName = resource.ownerId ? getMemberName(teamMembers, resource.ownerId) : "";
+      return (
+        resource.name.toLowerCase().includes(query) ||
+        resource.notes.toLowerCase().includes(query) ||
+        ownerName.toLowerCase().includes(query)
+      );
+    });
+
+    return filtered.sort((a, b) => {
       let comparison = 0;
       switch (sortKey) {
         case "name":
@@ -97,15 +134,14 @@ export function SubscriptionsView({
       }
       return sortDir === "asc" ? comparison : -comparison;
     });
-    return sorted;
-  }, [resources, sortKey, sortDir]);
+  }, [resources, search, categoryFilter, statusFilter, sortKey, sortDir, teamMembers]);
 
   function handleSort(key: SortKey) {
     if (key === sortKey) {
       setSortDir((current) => (current === "asc" ? "desc" : "asc"));
     } else {
       setSortKey(key);
-      setSortDir("asc");
+      setSortDir(key === "cost" ? "desc" : "asc");
     }
   }
 
@@ -132,12 +168,12 @@ export function SubscriptionsView({
       resourceStatusLabel(resource.status),
       resource.renewalDate,
       resource.ownerId ? getMemberName(teamMembers, resource.ownerId) : "",
-      resource.url,
+      sanitizeExternalUrl(resource.url) || "",
       resource.notes,
     ]);
 
-    const csv = [headers, ...rows].map((row) => row.map(toCsvValue).join(",")).join("\n");
-    const blob = new Blob([csv], { type: "text/csv" });
+    const csv = [headers, ...rows].map((row) => row.map(escapeCsvCell).join(",")).join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const dateStamp = new Date().toISOString().split("T")[0];
 
@@ -154,22 +190,22 @@ export function SubscriptionsView({
     <section className="projects-view" aria-label="Subscriptions">
       <div className="projects-view-header">
         <div>
-          <h2 className="projects-view-title">Subscriptions</h2>
+          <h2 className="projects-view-title">Tool Subscriptions</h2>
           <p className="projects-view-subtitle">
-            Every tool, app, and service the agency pays for, in one place.
+            Track agency software, hosting, renewals, and normalized monthly burn in one ledger.
           </p>
         </div>
         <div className="projects-view-header-actions">
           {resources.length > 0 ? (
-            <Tooltip label="Export as CSV">
+            <Tooltip label="Download formula-safe CSV ledger">
               <button className="btn-secondary" type="button" onClick={handleExportCsv}>
-                <Download size={14} />
+                <Download size={14} aria-hidden="true" />
                 Export CSV
               </button>
             </Tooltip>
           ) : null}
           <button className="btn-primary projects-new-btn" type="button" onClick={onAddResource}>
-            <Plus size={14} />
+            <Plus size={14} strokeWidth={2.4} aria-hidden="true" />
             Add Subscription
           </button>
         </div>
@@ -177,31 +213,109 @@ export function SubscriptionsView({
 
       <div className="resource-summary-row">
         <div className="resource-summary-stat">
-          <span className="resource-summary-value">${monthlySpend.toLocaleString()}</span>
-          <span className="resource-summary-label">Est. Monthly Spend</span>
+          <span className="resource-summary-value">
+            ${monthlySpend.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+          </span>
+          <span className="resource-summary-label">Est. Monthly Burn</span>
         </div>
         <div className="resource-summary-stat">
-          <span className="resource-summary-value">${(monthlySpend * 12).toLocaleString()}</span>
-          <span className="resource-summary-label">Est. Annual Spend</span>
+          <span className="resource-summary-value">
+            ${(monthlySpend * 12).toLocaleString(undefined, { maximumFractionDigits: 0 })}
+          </span>
+          <span className="resource-summary-label">Est. Annual Run Rate</span>
         </div>
         <div className="resource-summary-stat">
-          <span className="resource-summary-value">{activeCount}</span>
-          <span className="resource-summary-label">Active Tools</span>
+          <span className="resource-summary-value accent">{activeCount}</span>
+          <span className="resource-summary-label">Active Subscriptions</span>
         </div>
         <div className="resource-summary-stat">
           <span className={`resource-summary-value${dueSoonCount > 0 ? " warning" : ""}`}>
             {dueSoonCount}
           </span>
-          <span className="resource-summary-label">Renewals Due Soon</span>
+          <span className="resource-summary-label">Renewing Within 14d</span>
         </div>
       </div>
 
+      {resources.length > 0 ? (
+        <div className="subview-toolbar">
+          <div className="filter-search">
+            <Search size={13.5} className="filter-search-icon" aria-hidden="true" />
+            <input
+              className="filter-input"
+              type="search"
+              placeholder="Search tools, owners, notes..."
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              aria-label="Search subscriptions"
+            />
+          </div>
+
+          <select
+            className={`filter-select${categoryFilter ? " active-filter" : ""}`}
+            value={categoryFilter}
+            onChange={(event) => setCategoryFilter(event.target.value as "" | ResourceCategory)}
+            aria-label="Filter by category"
+          >
+            <option value="">All categories</option>
+            {RESOURCE_CATEGORIES.map((cat) => (
+              <option value={cat} key={cat}>
+                {resourceCategoryLabel(cat)}
+              </option>
+            ))}
+          </select>
+
+          <div className="pill-filter-group" role="group" aria-label="Filter subscriptions by status">
+            {(
+              [
+                ["all", "All"],
+                ["active", "Active"],
+                ["trial", "Trial"],
+                ["due_soon", "Due Soon"],
+                ["cancelled", "Cancelled"],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                className={`pill-filter-btn${statusFilter === key ? " active" : ""}`}
+                aria-pressed={statusFilter === key}
+                onClick={() => setStatusFilter(key)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
       {resources.length === 0 ? (
         <div className="projects-empty">
-          <p>No subscriptions tracked yet.</p>
-          <button className="btn-primary" type="button" onClick={onAddResource}>
-            <Plus size={14} />
-            Add your first subscription
+          <div className="empty-board-icon" aria-hidden="true">
+            <CreditCard size={22} />
+          </div>
+          <h3>No tool subscriptions tracked yet</h3>
+          <p>
+            Log Figma, Vercel, Slack, domains, and SaaS seats so renewals and monthly run-rate stay
+            visible.
+          </p>
+          <button className="btn-primary projects-new-btn" type="button" onClick={onAddResource}>
+            <Plus size={14} strokeWidth={2.4} aria-hidden="true" />
+            Add First Subscription
+          </button>
+        </div>
+      ) : filteredAndSorted.length === 0 ? (
+        <div className="projects-empty">
+          <p>No subscriptions match your current filters.</p>
+          <button
+            className="btn-secondary"
+            type="button"
+            onClick={() => {
+              setSearch("");
+              setCategoryFilter("");
+              setStatusFilter("all");
+            }}
+          >
+            Reset filters
           </button>
         </div>
       ) : (
@@ -211,7 +325,7 @@ export function SubscriptionsView({
               <tr>
                 <SortHeader
                   sortKeyValue="name"
-                  label="Name"
+                  label="Tool"
                   activeKey={sortKey}
                   activeDir={sortDir}
                   onSort={handleSort}
@@ -225,7 +339,7 @@ export function SubscriptionsView({
                 />
                 <SortHeader
                   sortKeyValue="cost"
-                  label="Cost"
+                  label="Billing"
                   activeKey={sortKey}
                   activeDir={sortDir}
                   onSort={handleSort}
@@ -239,7 +353,7 @@ export function SubscriptionsView({
                 />
                 <SortHeader
                   sortKeyValue="renewalDate"
-                  label="Renewal"
+                  label="Next Renewal"
                   activeKey={sortKey}
                   activeDir={sortDir}
                   onSort={handleSort}
@@ -249,42 +363,80 @@ export function SubscriptionsView({
               </tr>
             </thead>
             <tbody>
-              {sortedResources.map((resource) => {
+              {filteredAndSorted.map((resource) => {
                 const dueSoon = isRenewalDueSoon(resource);
+                const safeHref = sanitizeExternalUrl(resource.url);
+                const ownerName = resource.ownerId
+                  ? getMemberName(teamMembers, resource.ownerId)
+                  : "";
+                const monthlyEq = normalizedMonthlyCost(resource);
+
                 return (
                   <tr key={resource.id}>
                     <td>
-                      <div className="resource-table-name">
-                        {resource.name}
-                        {resource.url ? (
-                          <a
-                            href={resource.url}
-                            target="_blank"
-                            rel="noreferrer noopener"
-                            aria-label={`Open ${resource.name}`}
-                          >
-                            <ExternalLink size={12} />
-                          </a>
+                      <div className="resource-table-name-cell">
+                        <div className="resource-table-name">
+                          <span>{resource.name}</span>
+                          {safeHref ? (
+                            <a
+                              href={safeHref}
+                              target="_blank"
+                              rel="noreferrer noopener"
+                              aria-label={`Open ${resource.name} in new tab`}
+                            >
+                              <ExternalLink size={12} />
+                            </a>
+                          ) : null}
+                        </div>
+                        {resource.notes ? (
+                          <span className="resource-table-notes">{resource.notes}</span>
                         ) : null}
                       </div>
                     </td>
-                    <td>{resourceCategoryLabel(resource.category)}</td>
                     <td>
-                      ${resource.cost.toLocaleString()}
-                      <span className="resource-table-cycle">
-                        {" "}
-                        / {billingCycleLabel(resource.billingCycle).toLowerCase()}
-                      </span>
+                      <span className="detail-pill">{resourceCategoryLabel(resource.category)}</span>
+                    </td>
+                    <td className="tabular-cell">
+                      <div>
+                        <strong>${resource.cost.toLocaleString()}</strong>
+                        <span className="resource-table-cycle">
+                          {" "}
+                          / {billingCycleLabel(resource.billingCycle).toLowerCase()}
+                        </span>
+                      </div>
+                      {resource.billingCycle !== "monthly" &&
+                      resource.billingCycle !== "one_time" &&
+                      resource.status !== "cancelled" ? (
+                        <div className="resource-table-subcost">
+                          ~${monthlyEq.toFixed(0)}/mo eq.
+                        </div>
+                      ) : null}
                     </td>
                     <td>
                       <span className={`project-status-badge resource-status-${resource.status}`}>
                         {resourceStatusLabel(resource.status)}
                       </span>
                     </td>
-                    <td className={dueSoon ? "resource-table-due-soon" : undefined}>
+                    <td className={`tabular-cell${dueSoon ? " resource-table-due-soon" : ""}`}>
                       {formatDate(resource.renewalDate)}
+                      {dueSoon ? <span className="renewal-soon-tag">Soon</span> : null}
                     </td>
-                    <td>{resource.ownerId ? getMemberName(teamMembers, resource.ownerId) : "-"}</td>
+                    <td>
+                      {ownerName ? (
+                        <span className="table-owner-chip">
+                          <span
+                            className="assignee-avatar"
+                            style={{ background: getAvatarColor(teamMembers, resource.ownerId) }}
+                            aria-hidden="true"
+                          >
+                            {getInitials(ownerName)}
+                          </span>
+                          <span>{ownerName}</span>
+                        </span>
+                      ) : (
+                        <span className="text-muted-dash">—</span>
+                      )}
+                    </td>
                     <td>
                       <div className="resource-table-actions">
                         <Tooltip label="Edit">
